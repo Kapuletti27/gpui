@@ -1687,7 +1687,8 @@ struct ColorGlyphBitmap {
     blue: Vec<f32>,
     green: Vec<f32>,
     red: Vec<f32>,
-    alpha: Vec<f32>,
+    // Store each f32 alpha as native bytes so its buffer can become the BGRA output.
+    alpha: Vec<[u8; 4]>,
 }
 
 impl ColorGlyphBitmap {
@@ -1701,7 +1702,7 @@ impl ColorGlyphBitmap {
             blue: vec![0.0; len],
             green: vec![0.0; len],
             red: vec![0.0; len],
-            alpha: vec![0.0; len],
+            alpha: vec![[0; 4]; len],
         }
     }
 
@@ -1768,22 +1769,22 @@ impl ColorGlyphBitmap {
                 blue_row[index] = blue * alpha + blue_row[index] * remaining;
                 green_row[index] = green * alpha + green_row[index] * remaining;
                 red_row[index] = red * alpha + red_row[index] * remaining;
-                alpha_row[index] = alpha + alpha_row[index] * remaining;
+                let previous = f32::from_ne_bytes(alpha_row[index]);
+                alpha_row[index] = (alpha + previous * remaining).to_ne_bytes();
             }
         }
     }
 
     fn into_straight_bgra(self) -> Vec<u8> {
         let len = self.alpha.len();
-        let mut bytes = vec![0u8; len * 4];
-        let (blue, green, red, alpha) = (
-            &self.blue[..len],
-            &self.green[..len],
-            &self.red[..len],
-            &self.alpha[..len],
-        );
-        for (index, pixel) in bytes.chunks_exact_mut(4).enumerate() {
-            let pixel_alpha = alpha[index].clamp(0.0, 1.0);
+        let mut pixels = self.alpha;
+        let (blue, green, red) = (&self.blue[..len], &self.green[..len], &self.red[..len]);
+        for (index, pixel) in pixels.iter_mut().enumerate() {
+            // Positive zero already represents a transparent black pixel in BGRA.
+            if *pixel == [0; 4] {
+                continue;
+            }
+            let pixel_alpha = f32::from_ne_bytes(*pixel).clamp(0.0, 1.0);
             let unpremultiply = if pixel_alpha > 0.0 {
                 1.0 / pixel_alpha
             } else {
@@ -1794,13 +1795,13 @@ impl ColorGlyphBitmap {
             pixel[2] = to_unorm8(red[index] * unpremultiply);
             pixel[3] = to_unorm8(pixel_alpha);
         }
-        bytes
+        pixels.into_flattened()
     }
 }
 
 fn to_unorm8(value: f32) -> u8 {
-    // Not `round()`, since SSE2 has no rounding instruction.
-    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    // The float-to-u8 cast saturates, so we can skip clamping each channel.
+    (value * 255.0 + 0.5) as u8
 }
 
 // These mirror the functions of the same names in `gpui_renderer_d3d11`'s `shaders.hlsl`.
@@ -4056,6 +4057,21 @@ mod tests {
         assert!(color_glyph_count > 1000, "{color_glyph_count} color glyphs");
         assert_eq!(mismatches, []);
         Ok(())
+    }
+
+    #[test]
+    fn color_glyph_reuses_alpha_for_straight_bgra() {
+        use gpui::{DevicePixels, bounds, point, rgba, size};
+
+        let mut bitmap = super::ColorGlyphBitmap::new(size(DevicePixels(3), DevicePixels(1)));
+        let buffer = bitmap.alpha.as_ptr().cast::<u8>();
+        let params = super::system_font_rendering_params();
+        let area = bounds(point(0, 0), size(3, 1));
+        bitmap.composite(rgba(0xff000080), area, &[255, 255, 0], params);
+        bitmap.composite(rgba(0x0000ff80), area, &[255, 0, 0], params);
+        let pixels = bitmap.into_straight_bgra();
+        assert_eq!(pixels, [170, 0, 85, 192, 0, 0, 255, 128, 0, 0, 0, 0]);
+        assert_eq!(pixels.as_ptr(), buffer);
     }
 
     /// The old per-glyph check didn't find `❤` with `IDWriteFontFace4::GetGlyphImageFormats`,
