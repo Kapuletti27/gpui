@@ -1,0 +1,31 @@
+name: Wayland input example on the fixed build in private Sway
+'on':
+  push:
+    branches: ['verify/wayland-sway-fix-d8c444b1']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-wayland-sway-fix-d8c444b1
+  cancel-in-progress: false
+
+jobs:
+  sway:
+    if: github.repository == 'Kapuletti27/gpui' && github.actor == 'Kapuletti27' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify real timer callbacks and input text before and after release
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=.probe/wayland-sway/probe.sh
+          [[ -f "$script" && ! -L "$script" ]]
+          echo '1b2944685d85dc2c729f92cfff22ff4bbd6ac18c8ab56257d35d391615bc320e  .probe/wayland-sway/probe.sh' | sha256sum --strict -c -
+          bash "$script" "$GITHUB_WORKSPACE"
