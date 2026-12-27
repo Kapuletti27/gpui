@@ -1,0 +1,121 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs b/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs
+--- a/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs
+@@ -958,3 +958,117 @@
+         assert!(client.state().hold_gesture.is_none());
+     }
+ }
++
++#[test]
++fn a_late_modifier_release_keeps_the_newer_key_repeating() {
++    use super::MIN_KEYCODE;
++    use gpui::{PlatformInput, PlatformWindow as _};
++    use std::time::Instant;
++    use wl_keyboard::KeyState::{Pressed, Released};
++    use xkbcommon::xkb::{self, Keycode};
++
++    let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
++    let map = xkb::Keymap::new_from_names(
++        &context,
++        "evdev",
++        "pc105",
++        "us,de",
++        ",neo",
++        None,
++        xkb::COMPILE_NO_FLAGS,
++    )
++    .expect("install xkeyboard-config with US and Neo");
++    let first = map.key_by_name("BKSL").unwrap();
++    let next = map.key_by_name("AC01").unwrap();
++    assert!(map.key_repeats(first) && map.key_repeats(next));
++
++    let mut client = TestClient::connect();
++    let window = client.open_window();
++    let events = Rc::new(RefCell::new(Vec::new()));
++    window.on_input(Box::new({
++        let events = events.clone();
++        move |input| {
++            let event = match input {
++                PlatformInput::KeyDown(e) if e.is_held => ("repeat", e.keystroke.key),
++                PlatformInput::KeyDown(e) => ("down", e.keystroke.key),
++                PlatformInput::KeyUp(e) => ("up", e.keystroke.key),
++                _ => return gpui::DispatchEventResult::default(),
++            };
++            events.borrow_mut().push(event);
++            gpui::DispatchEventResult::default()
++        }
++    }));
++
++    let keyboard = client.enable_keyboard();
++    client.state_mut().keymap_state = Some(xkb::State::new(&map));
++    client.send(
++        &keyboard,
++        wl_keyboard::Event::RepeatInfo { rate: 20, delay: 0 },
++    );
++    client.send(
++        &keyboard,
++        wl_keyboard::Event::Enter {
++            serial: 1,
++            surface: window.0.surface(),
++            keys: Vec::new(),
++        },
++    );
++    let key = |code: Keycode, state| wl_keyboard::Event::Key {
++        serial: 2,
++        time: 0,
++        key: code.raw() - MIN_KEYCODE,
++        state: WEnum::Value(state),
++    };
++    let group = |group| wl_keyboard::Event::Modifiers {
++        serial: 3,
++        mods_depressed: 0,
++        mods_latched: 0,
++        mods_locked: 0,
++        group,
++    };
++    let expect_repeat = |client: &mut TestClient| {
++        // Dispatch the client's actual timer. Other sources can wake the
++        // loop first and a busy runner can deliver more than one tick.
++        let deadline = Instant::now() + Duration::from_secs(2);
++        while events.borrow().is_empty() {
++            let left = deadline.saturating_duration_since(Instant::now());
++            assert!(!left.is_zero(), "no repeat for the second key");
++            client.event_loop.dispatch(left, &mut ()).unwrap();
++        }
++        let batch = events.take();
++        assert!(
++            batch.iter().all(|(kind, key)| *kind == "repeat" && key == "a"),
++            "{batch:?}"
++        );
++    };
++
++    client.send(&keyboard, group(0));
++    client.send(&keyboard, key(first, Pressed));
++    let old = client.state().repeat.current_id;
++    client.send(&keyboard, key(next, Pressed));
++    let current = client.state().repeat.current_id;
++    assert_ne!(old, current);
++    assert_eq!(client.state().repeat.interval_for(old), None);
++    assert_eq!(events.take(), [("down", "\\".to_owned()), ("down", "a".to_owned())]);
++    expect_repeat(&mut client);
++
++    client.send(&keyboard, group(1));
++    {
++        let state = client.state();
++        let map = state.keymap_state.as_ref().unwrap();
++        assert_eq!(map.key_get_one_sym(first), xkb::Keysym::ISO_Level3_Shift);
++    }
++    client.send(&keyboard, key(first, Released));
++    assert_eq!(client.state().repeat.current_keycode, Some(next));
++    assert_eq!(
++        client.state().repeat.interval_for(current),
++        Some(Duration::from_millis(50))
++    );
++    client.send(&keyboard, group(0));
++    assert!(events.borrow().is_empty(), "unexpected key-up before the next tick");
++    expect_repeat(&mut client);
++
++    client.send(&keyboard, key(next, Released));
++    assert_eq!(events.take(), [("up", "a".to_owned())]);
++    assert_eq!(client.state().repeat.interval_for(current), None);
++}

@@ -1,0 +1,168 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs b/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs
+--- a/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client/test_client.rs
+@@ -384,6 +384,164 @@ fn send_event(
+     socket.write_all(&message)
+ }
+ 
++#[test]
++fn wayland_key_release_after_layout_change_stops_the_timer() {
++    use super::MIN_KEYCODE;
++    use gpui::{PlatformInput, PlatformWindow as _};
++    use wl_keyboard::KeyState::{Pressed, Released};
++    use xkbcommon::xkb::{self, Keycode};
++
++    const BKSL: u32 = 51;
++    const SHIFT: u32 = 50;
++    const MAP: &str = r#"xkb_keymap {
++        xkb_keycodes "gpui" { <LFSH> = 50; <BKSL> = 51; };
++        xkb_types "gpui" { type "ONE_LEVEL" { modifiers = None; }; };
++        xkb_compat "gpui" { };
++        xkb_symbols "gpui" {
++            name[Group1] = "US";
++            name[Group2] = "Neo";
++            key <LFSH> { [ Shift_L ], repeat = no };
++            modifier_map Shift { <LFSH> };
++            key <BKSL> {
++                symbols[Group1] = [ backslash ],
++                symbols[Group2] = [ ISO_Level3_Shift ],
++                repeat = yes
++            };
++        };
++    };"#;
++
++    let mut client = TestClient::connect();
++    let windows = [client.open_window(), client.open_window()];
++    let events = Rc::new(RefCell::new(Vec::new()));
++    for (index, window) in windows.iter().enumerate() {
++        let events = events.clone();
++        window.on_input(Box::new(move |input| {
++            let (kind, stroke) = match input {
++                PlatformInput::KeyDown(event) if event.is_held => ("repeat", event.keystroke),
++                PlatformInput::KeyDown(event) => ("down", event.keystroke),
++                PlatformInput::KeyUp(event) => ("up", event.keystroke),
++                _ => return gpui::DispatchEventResult::default(),
++            };
++            assert_eq!(stroke.key, "\\");
++            events.borrow_mut().push((index, kind));
++            gpui::DispatchEventResult::default()
++        }));
++    }
++
++    let keyboard = client.enable_keyboard();
++    let path = std::env::temp_dir().join(format!("gpui-wayland-repeat-{}", std::process::id()));
++    let mut file = std::fs::File::options()
++        .read(true)
++        .write(true)
++        .create_new(true)
++        .open(&path)
++        .expect("create keymap file");
++    std::fs::remove_file(path).expect("unlink keymap file");
++    file.write_all(MAP.as_bytes()).expect("write keymap");
++    client.send(
++        &keyboard,
++        wl_keyboard::Event::Keymap {
++            format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
++            fd: file.into(),
++            size: MAP.len() as u32,
++        },
++    );
++    // The first repeat is due on the next dispatch.
++    client.send(
++        &keyboard,
++        wl_keyboard::Event::RepeatInfo { rate: 1, delay: 0 },
++    );
++    let enter = |index: usize, keys| wl_keyboard::Event::Enter {
++        serial: 1,
++        surface: windows[index].0.surface(),
++        keys,
++    };
++    let modifiers = |group, mods_depressed| wl_keyboard::Event::Modifiers {
++        serial: 2,
++        mods_depressed,
++        mods_latched: 0,
++        mods_locked: 0,
++        group,
++    };
++    let key = |code: u32, state| wl_keyboard::Event::Key {
++        serial: 3,
++        time: 0,
++        key: code - MIN_KEYCODE,
++        state: WEnum::Value(state),
++    };
++
++    // A physical release in Neo must prevent a delayed backslash after returning to US.
++    client.send(&keyboard, enter(0, Vec::new()));
++    client.send(&keyboard, modifiers(0, 0));
++    client.send(&keyboard, key(BKSL, Pressed));
++    let repeat_id = client.state().repeat.current_id;
++    client.send(&keyboard, modifiers(1, 0));
++    {
++        let state = client.state();
++        let map = state
++            .keymap_state
++            .as_ref()
++            .expect("the keyboard has a keymap");
++        let code = Keycode::new(BKSL);
++        assert_eq!(map.key_get_one_sym(code), xkb::Keysym::ISO_Level3_Shift);
++        assert_eq!(state.repeat.current_keycode, Some(code));
++        assert_eq!(
++            state.repeat.interval_for(repeat_id),
++            Some(Duration::from_secs(1))
++        );
++    }
++    client.send(&keyboard, key(BKSL, Released));
++    let (released_key, released_interval) = {
++        let state = client.state();
++        (state.repeat.current_keycode, state.repeat.interval_for(repeat_id))
++    };
++    // Run the due timer in US before checking internal state. A stale
++    // callback must be visible in the event trace on an unfixed client.
++    client.send(&keyboard, modifiers(0, 0));
++    client.dispatch();
++    assert_eq!(events.take(), [(0, "down")]);
++    assert_eq!(released_key, None);
++    assert_eq!(released_interval, None);
++    assert_eq!(client.state().repeat.current_keycode, None);
++
++    // The next window inherits a held key. It must receive no key-up or repeat.
++    client.send(&keyboard, key(BKSL, Pressed));
++    client.send(
++        &keyboard,
++        wl_keyboard::Event::Leave {
++            serial: 4,
++            surface: windows[0].0.surface(),
++        },
++    );
++    let held = (BKSL - MIN_KEYCODE).to_ne_bytes().to_vec();
++    client.send(&keyboard, enter(1, held));
++    client.send(&keyboard, modifiers(1, 0));
++    client.send(&keyboard, key(BKSL, Released));
++    assert_eq!(client.state().repeat.current_keycode, None);
++    client.send(&keyboard, modifiers(0, 0));
++    client.dispatch();
++    assert_eq!(events.take(), [(0, "down")]);
++    assert_eq!(client.state().repeat.current_keycode, None);
++
++    // A fresh press must repeat even after an unrelated Shift release.
++    client.send(&keyboard, key(BKSL, Pressed));
++    client.send(&keyboard, key(SHIFT, Pressed));
++    client.send(&keyboard, modifiers(0, 1));
++    client.send(&keyboard, key(SHIFT, Released));
++    assert_eq!(
++        client.state().repeat.current_keycode,
++        Some(Keycode::new(BKSL))
++    );
++    client.send(&keyboard, modifiers(0, 0));
++    client.dispatch();
++    assert_eq!(events.take(), [(1, "down"), (1, "repeat")]);
++    client.send(&keyboard, key(BKSL, Released));
++    assert_eq!(client.state().repeat.current_keycode, None);
++    client.dispatch();
++    assert_eq!(events.take(), [(1, "up")]);
++    assert_eq!(client.state().repeat.current_keycode, None);
++}
++
+ mod pinch_target_wire {
+     use super::{Rc, RefCell, RegistryEvent, TestClient, WEnum, WaylandWindow, wl_seat};
+     use gpui::{

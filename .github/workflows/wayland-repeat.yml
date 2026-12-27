@@ -1,0 +1,31 @@
+name: Wayland repeat proof at d8c444b1
+'on':
+  push:
+    branches: ['verify/wayland-repeat-d8c444b1']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-wayland-repeat-d8c444b1
+  cancel-in-progress: false
+
+jobs:
+  repeat:
+    if: github.repository == 'Kapuletti27/gpui' && github.actor == 'Kapuletti27' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Require the original extra repeat and four exact passing tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=.probe/wayland-repeat/ubuntu.sh
+          [[ -f "$script" && ! -L "$script" ]]
+          echo 'f7c30cc62cf467db1c2f14663a92dc7c16fabd33d573f380ddfd343231929a4f  .probe/wayland-repeat/ubuntu.sh' | sha256sum --strict -c -
+          bash "$script"
