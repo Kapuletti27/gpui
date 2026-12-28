@@ -1,0 +1,64 @@
+name: Telegram sample input with GPUI under private Sway
+'on':
+  push:
+    branches: ['verify/wayland-telegram-5f489990-d8c444b1']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-sample-wayland-5f489990-d8c444b1
+  cancel-in-progress: false
+
+jobs:
+  sample:
+    if: github.repository == 'Kapuletti27/gpui' && github.actor == 'Kapuletti27' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .probe/telegram
+
+      - name: Verify diagnostic scripts and prepare Ubuntu
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c - <<'SHA256SUMS'
+          3599ea9964caf0f615f2c6007ebb8d69bd0cb61a11c9c0c02e131546de93019d  .probe/telegram/app-pair/build.py
+          61cb57ae8d7334f07eb9e9a1cfa2beb2a4dafccdfae5decb6b68d4c3d46711ba  .probe/telegram/app-pin/wayland-repeat-b30565e7.patch
+          1c65322ef4574ec6bb78623456aedbc7fb9867801911a2a35dc8342558bb7d70  .probe/telegram/current-build/bootstrap.py
+          e0bec38e188fa94ca67c9b37a5bb148a17e7fa2bdec158ee99f71f8c125feaf4  .probe/telegram/debug-bundle/pack.py
+          de4ee889381fb5a5aa3c1df3b633a431620c25ef37bd010b35942f382844b00d  .probe/telegram/flow/run.py
+          6be3390a1657087ee345ac6aab0c3b6a7b8cbec09526978f158bd008d97d4a4b  .probe/telegram/offline-run/Dockerfile
+          369b6827de20a32ea60c6913675586ddd508e0a0c58067b5744e47dc0d0d9e04  .probe/telegram/offline-run/run.py
+          d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583  .probe/telegram/sample-export/check.py
+          4e652abc92cc7684a4a6c4202dca8a51681ecc0747b1916b4d66008f56f159a0  .probe/telegram/sample-input/driver.py
+          7b9fe872550be4642f48ae201cb06a292a440da22301f1fad5010e17acf908b3  .probe/telegram/sample-input/observer.py
+          5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef  .probe/telegram/sway-final/.probe/wayland-sway/keyboard.c
+          51b28d7401f072cab88d6c2ef2dac51cd00af895ab7a727311ea610646c886bc  .probe/telegram/ubuntu-runner/guard.py
+          c996d255dcad735df27e6d521984432f3b08a60e03128fc5dac942858d84d28e  .probe/telegram/ubuntu-runner/prepare.sh
+          SHA256SUMS
+          bash .probe/telegram/ubuntu-runner/prepare.sh
+
+      - name: Build Telegram once and compare the two window libraries offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec /usr/bin/python3 -I -B -X utf8 .probe/telegram/ubuntu-runner/guard.py \
+            /usr/bin/python3 -I -B -X utf8 .probe/telegram/flow/run.py
+
+      - name: Keep only two verified sample field crops
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wayland-sample-field
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/tg3576-verified/A.png
+            ${{ runner.temp }}/tg3576-verified/B.png
