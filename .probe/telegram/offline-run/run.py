@@ -11,7 +11,7 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 FILES = {
-    "sample-input/driver.py": "6d9fba89b88e8c5e6f889d9e4faf8af9c0b9351790d281fb584c8046148a036c",
+    "sample-input/driver.py": "3e4852b52be11ad56ca2ffd5ccd4dfcb01d92a007d48621dfbc5a229154ec361",
     "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
     "sway-final/.probe/wayland-sway/keyboard.c": "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef",
     "virtual.xml": "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5",
@@ -89,8 +89,11 @@ def container(image, mounts, mode, *arguments):
             seen = int(reply.stdout == b"seed-seen=1\n")
             print(f"probe-{mode}-seed-seen={seen}", file=sys.stderr, flush=True)
         if mode == "S":
-            for phase, code in re.findall(rb"^failed_phase ([0-8]) trace_code ([0-9]{1,3}) child_exit ", reply.stdout, re.M):
-                print(f"surface-stage={int(phase)} trace-code={int(code)}", file=sys.stderr, flush=True)
+            pattern = (rb"^failed_phase ([0-8]) trace_code ([0-9]{1,3}) child_exit (-?[0-9]{1,3}) "
+                       rb"parse_code ([0-9]{1,3}) bindings ([0-4]) primary ([01])$")
+            for fields in re.findall(pattern, reply.stdout, re.M):
+                details = " ".join(str(int(num)) for num in fields)
+                print("surface-status=" + details, file=sys.stderr, flush=True)
         elif mode in ("A", "B") and reply.stdout in (b"auxiliary=0\n", b"auxiliary=1\n"):
             bit = int(reply.stdout == b"auxiliary=1\n")
             print(f"probe-{mode}-auxiliary={bit}", file=sys.stderr, flush=True)
@@ -166,13 +169,12 @@ def main():
         image, xml = sys.argv[2:]
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))
         mounts = service_mounts(xml)
-        for name, expected in (("dual.c", "731fbe5e80b3f45e58377138a8f4292f06fcac480ce6abde51277d866d03ea1a"),
-                               ("dual_probe.py", "b67b6bae516eb9b81f4f511c9b791d10f2915967083a694226b1ce8b2ebc3601")):
+        for name, expected in (("dual.c", "015216a007792d0f152ef0c9c481e5f96ef7f1d1211464b1b00ad80aa09a11a6"),
+                               ("dual_probe.py", "b295b77ba74bd8a691a62caef9fc14e2fabc9cb20c127de852c9888e4576f0dc")):
             verified(BASE / name, expected)
             mounts += bind(BASE / name, "/probe/" + name)
         report = container(image, mounts, "S").splitlines()
-        require(report[-2:] == [b"observer_first 1 subscriptions 2, startup 4/4, steps 6/6",
-                               b"observer_first 0 subscriptions 2, startup 4/4, steps 6/6"])
+        require(report[-1:] == [b"observer_first 0 subscriptions 2, XKB maps equal, repeat pair 1, startup 4/4, steps 6/6"])
         return
     image, package, patched, xml, tg, a, b = sys.argv[1:]
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))

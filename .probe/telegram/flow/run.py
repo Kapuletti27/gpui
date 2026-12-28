@@ -30,13 +30,13 @@ FILES = {
     "app-pin/wayland-repeat-b0459f8e.patch": "03d3a6cb7231dc3d8938393f52c886d5a3350a6060fe60866f19a84eec562b4d",
     "current-build/bootstrap.py": "5f8e04584135e910656f5be3d94389059f43ec547c5c67e96442796181aaa27c",
     "debug-bundle/pack.py": "61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f",
-    "dual.c": "731fbe5e80b3f45e58377138a8f4292f06fcac480ce6abde51277d866d03ea1a",
-    "dual_probe.py": "b67b6bae516eb9b81f4f511c9b791d10f2915967083a694226b1ce8b2ebc3601",
+    "dual.c": "015216a007792d0f152ef0c9c481e5f96ef7f1d1211464b1b00ad80aa09a11a6",
+    "dual_probe.py": "b295b77ba74bd8a691a62caef9fc14e2fabc9cb20c127de852c9888e4576f0dc",
     "native_release.py": "31f7b536f24cdefed387daf87800770401a555b8f08847e0643f4fe164ea42cf",
     "offline-run/Dockerfile": "98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805",
-    "offline-run/run.py": "1d4e6ff56546807cc031ea831adcbbb1d8a28ffdc5930b37fa6431c3991653ff",
+    "offline-run/run.py": "3efcb8bb076ab490d3d6be8231afd291b5867691742efb7b4ef8f539ac822cbb",
     "sample-export/check.py": "d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583",
-    "sample-input/driver.py": "6d9fba89b88e8c5e6f889d9e4faf8af9c0b9351790d281fb584c8046148a036c",
+    "sample-input/driver.py": "3e4852b52be11ad56ca2ffd5ccd4dfcb01d92a007d48621dfbc5a229154ec361",
     "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
     "sway-final/.probe/wayland-sway/keyboard.c": "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef",
     "ubuntu-runner/guard.py": "ed0c4576d918c2049ceca299bb66874c0dbe8e7c920f3f61c3269d39b9eb4aa7",
@@ -114,8 +114,9 @@ def failure_hint(job, label):
                 print("hint=" + tag.decode(), flush=True)
         for mode, code in re.findall(rb"^probe-(a|b|s)-exit=(\d{1,3})$", tail, flags=re.M):
             print(f"probe-{mode.decode()}-exit={int(code)}", flush=True)
-        for phase, code in re.findall(rb"^surface-stage=([0-8]) trace-code=(\d{1,3})$", tail, flags=re.M):
-            print(f"surface-stage={int(phase)} trace-code={int(code)}", flush=True)
+        status = rb"^surface-status=([0-8] \d{1,3} -?\d{1,3} \d{1,3} [0-4] [01])$"
+        for values in re.findall(status, tail, flags=re.M):
+            print("surface-status=" + values.decode("ascii"), flush=True)
         for mode, aux in re.findall(rb"^probe-(a|b)-auxiliary=([01])$", tail, flags=re.M):
             print(f"probe-{mode.decode()}-auxiliary={int(aux)}", flush=True)
         for mode, seen in re.findall(rb"^probe-(a|b)-seed-seen=([01])$", tail, flags=re.M):
@@ -129,7 +130,7 @@ def main():
           and platform.freedesktop_os_release()["VERSION_CODENAME"] == "noble"
           and all(e.get(k) == v for k, v in CI.items()) and e["REPOSITORY_PRIVATE"] == "false"
           and e["GITHUB_REPOSITORY"] == "Kapuletti27/gpui" and e["GITHUB_ACTOR"] == "Kapuletti27"
-          and e["GITHUB_REF"] == "refs/heads/verify/wayland-7ec90f09-dual-28"
+          and e["GITHUB_REF"] == "refs/heads/verify/wayland-telegram-map-f0af7eb9-29"
           and e["GITHUB_EVENT_NAME"] == "push", "unexpected runner")
     ubuntu = sys.argv[1] if len(sys.argv) == 2 else e.get("UBUNTU", UBUNTU)
     check(len(sys.argv) <= 2 and ubuntu == UBUNTU, "wrong Ubuntu linux/amd64 digest")
@@ -170,7 +171,7 @@ def main():
     sample_env = clean | CI | {key: e[key] for key in (
         "RUNNER_TEMP", "GITHUB_REPOSITORY", "GITHUB_ACTOR", "REPOSITORY_PRIVATE")}
     phase("services", [*PY, BASE / "offline-run/run.py", "--services-only", image, xml], sample_env)
-    print("Two private surfaces, both observer orders, 4/4 startup events and 6/6 input steps each.", flush=True)
+    print("Primary first: two matching maps and one repeat replay before focus, 4/4 startup events, 6/6 steps.", flush=True)
     phase("stock", [*PY, BASE / "current-build/bootstrap.py", stock, "--mode", "build"], compiler)
     phase("bundle", [*PY, BASE / "debug-bundle/pack.py", stock, bundle], compiler)
     phase("pair", [*PY, BASE / "app-pair/build.py", stock, pair, "--cargo-offline"], clean | CI)

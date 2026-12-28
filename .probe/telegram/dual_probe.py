@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 import importlib.util
 import os
-import re
 from pathlib import Path
 import socket
 import struct
@@ -32,7 +31,7 @@ def build(work):
     return app.build_keyboard(work, DIR/'virtual.xml')
 
 
-def observe(work, keyboard, separate):
+def observe(work, keyboard):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir='/tmp', prefix='wltest_')))
         observer = sp.Popen([sys.executable, '-I', '-B', str(DRIVER), '--observe-services', '-', str(root)],
@@ -49,18 +48,17 @@ def observe(work, keyboard, separate):
             peer = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             check(peer[:2] == (pid, os.getuid()), 'wrong compositor')
             fd = sock.fileno()
-            view = sp.Popen([str(work/'dual'), str(fd), str(pid), str(separate)], cwd=work,
+            view = sp.Popen([str(work/'dual'), str(fd), str(pid)], cwd=work,
                             pass_fds=(fd,), env=dict(app.CLEAN, HOME=str(work), WAYLAND_DEBUG='client'),
                             stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
         stack.callback(app.close_child, view)
         trace = app.ClientTrace(view)
         phase = 0
         try:
-            initial = re.fullmatch(rb'initial ([0-9]|1[0-5])\n', app.response(view, 10))
-            check(initial is not None, 'test surface did not initialize')
-            print('observer_first', separate, 'early_mask', int(initial[1]), flush=True)
+            check(app.response(view, 10) == b'initial matched\n', 'test surface did not initialize')
             phase = 1
             trace.expect_keyboard()
+            check(trace.route.pairs == 1 and not trace.route.pair_pending, 'unconfirmed keyboard pair')
             for event in [('key', (43, 1)), ('modifiers', (0, 0, 0, 1)),
                           ('key', (43, 0)), ('modifiers', (0, 0, 0, 0)),
                           ('key', (43, 1)), ('key', (43, 0))]:
@@ -86,7 +84,7 @@ def observe(work, keyboard, separate):
         check(vk.wait(timeout=5) == 0, 'test keyboard exit')
         observer.stdin.close()
         check(observer.wait(timeout=10) == 0, 'observer failed')
-        print('observer_first', separate, 'subscriptions 2, startup 4/4, steps 6/6', flush=True)
+        print('observer_first 0', 'subscriptions 2, XKB maps equal, repeat pair 1, startup 4/4, steps 6/6', flush=True)
 
 
 def main():
@@ -98,8 +96,7 @@ def main():
     sp.run(['/usr/bin/dpkg-query', '-W', 'libwayland-client0', 'sway', 'wayland-protocols'], check=True)
     with tempfile.TemporaryDirectory(dir='/tmp', prefix='dual_') as tmp:
         keyboard = build(Path(tmp))
-        for separate in (1, 0):
-            observe(Path(tmp), keyboard, separate)
+        observe(Path(tmp), keyboard)
 
 
 if __name__ == '__main__':

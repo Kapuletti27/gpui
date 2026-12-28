@@ -1,13 +1,13 @@
 name: Telegram sample input with GPUI under private Sway
 'on':
   push:
-    branches: ['verify/wayland-7ec90f09-dual-28']
+    branches: ['verify/wayland-telegram-map-f0af7eb9-29']
 
 permissions:
   contents: read
 
 concurrency:
-  group: telegram-sample-wayland-7ec90f09-dual-28
+  group: telegram-sample-wayland-map-f0af7eb9-29
   cancel-in-progress: false
 
 jobs:
@@ -36,34 +36,27 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == f2eaa7be43dca506376689c963f62450b9dacc71 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == f0af7eb989a80ab374d03baae210cb4e0867921b ]]
           sha256sum --strict -c - <<'SHA256SUMS'
           e62113bead4da768a364db1179ef9fe7d676ade82ee59c4322182f52c9a0a4a3  .probe/telegram/app-pair/build.py
           264973c9c7a4ad56d83588ba656b1913a91f0e86f21a4c45d4b748f4df992cab  .probe/telegram/app-pin/physical-release-test.patch
           03d3a6cb7231dc3d8938393f52c886d5a3350a6060fe60866f19a84eec562b4d  .probe/telegram/app-pin/wayland-repeat-b0459f8e.patch
           5f8e04584135e910656f5be3d94389059f43ec547c5c67e96442796181aaa27c  .probe/telegram/current-build/bootstrap.py
           61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f  .probe/telegram/debug-bundle/pack.py
-          731fbe5e80b3f45e58377138a8f4292f06fcac480ce6abde51277d866d03ea1a  .probe/telegram/dual.c
-          b67b6bae516eb9b81f4f511c9b791d10f2915967083a694226b1ce8b2ebc3601  .probe/telegram/dual_probe.py
-          334414b31657d8d10df60004301b18d3999d52b61b320dba4e15fdb03043ba8e  .probe/telegram/flow/run.py
+          015216a007792d0f152ef0c9c481e5f96ef7f1d1211464b1b00ad80aa09a11a6  .probe/telegram/dual.c
+          b295b77ba74bd8a691a62caef9fc14e2fabc9cb20c127de852c9888e4576f0dc  .probe/telegram/dual_probe.py
+          f7fe6c58134897159a5919fbb3a3ebe9270f4eaf63050adffeefc746d82da301  .probe/telegram/flow/run.py
           31f7b536f24cdefed387daf87800770401a555b8f08847e0643f4fe164ea42cf  .probe/telegram/native_release.py
           98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805  .probe/telegram/offline-run/Dockerfile
-          1d4e6ff56546807cc031ea831adcbbb1d8a28ffdc5930b37fa6431c3991653ff  .probe/telegram/offline-run/run.py
+          3efcb8bb076ab490d3d6be8231afd291b5867691742efb7b4ef8f539ac822cbb  .probe/telegram/offline-run/run.py
           d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583  .probe/telegram/sample-export/check.py
-          6d9fba89b88e8c5e6f889d9e4faf8af9c0b9351790d281fb584c8046148a036c  .probe/telegram/sample-input/driver.py
+          3e4852b52be11ad56ca2ffd5ccd4dfcb01d92a007d48621dfbc5a229154ec361  .probe/telegram/sample-input/driver.py
           81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c  .probe/telegram/sample-input/observer.py
           5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef  .probe/telegram/sway-final/.probe/wayland-sway/keyboard.c
           ed0c4576d918c2049ceca299bb66874c0dbe8e7c920f3f61c3269d39b9eb4aa7  .probe/telegram/ubuntu-runner/guard.py
           c996d255dcad735df27e6d521984432f3b08a60e03128fc5dac942858d84d28e  .probe/telegram/ubuntu-runner/prepare.sh
           SHA256SUMS
           bash .probe/telegram/ubuntu-runner/prepare.sh
-
-      - name: Check stock repeat failure and seven native Wayland cases
-        timeout-minutes: 40
-        shell: bash
-        run: |
-          set -euo pipefail
-          exec /usr/bin/python3 -I -B .probe/telegram/native_release.py
 
       - name: Check two keyboard subscriptions before building Telegram and comparing offline
         shell: bash

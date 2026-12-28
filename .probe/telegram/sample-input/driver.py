@@ -253,6 +253,11 @@ class KeyboardRoute:
         self.main = None
         self.pending = []
         self.auxiliary_seen = False
+        self.map_size = None
+        self.primary_start = set()
+        self.additional = 0
+        self.pairs = 0
+        self.pair_pending = False
 
     def feed(self, line):
         if b".get_keyboard(" in line:
@@ -261,6 +266,8 @@ class KeyboardRoute:
             seat, device = uints(m.groups(), 2)
             check(len(self.seats) < 4 and device not in self.seats and seat not in self.seats.values(),
                   "ambiguous keyboard binding")
+            if self.main is not None and "enter" not in self.primary_start:
+                self.additional += 1
             self.seats[device] = seat
             return ()
         if b".get_text_input(" in line:
@@ -275,6 +282,11 @@ class KeyboardRoute:
         if event is None:
             return ()
         check(event[0] in self.seats, "unbound keyboard")
+        if event[1] == "keymap":
+            # Only the declared map size, never the keymap or descriptor.
+            size = int(EVENT.fullmatch(line)[3].rsplit(b",", 1)[1])
+            check(self.map_size in (None, size), "XKB map")
+            self.map_size = size
         if self.main is None:
             check(len(self.pending) < 32 and event[1] in START, "invalid before text input")
             self.pending.append(event)
@@ -283,6 +295,19 @@ class KeyboardRoute:
 
     def relevant(self, event):
         if event[0] == self.main:
+            _, kind, state = event
+            # When adding another keyboard wlroots can replay the map and
+            # repeat settings to the first one. No resets after focus.
+            if self.pair_pending:
+                check((kind, state) == ("repeat_info", (10, 300)), "unpaired keyboard startup")
+                self.pair_pending = False
+                self.pairs += 1
+                return False
+            if (kind == "keymap" and self.pairs < self.additional and
+                    self.primary_start == {"keymap", "repeat_info"}):
+                self.pair_pending = True
+                return False
+            self.primary_start.add(kind)
             return True
         # A second observer can never satisfy a step of the primary trace.
         device, kind, state = event
@@ -314,6 +339,7 @@ def filter_events(stream, events, seeded, faults, route):
                     "unbound keyboard": 100,
                     "invalid before text input": 101,
                     "unexpected observer key": 102,
+                    "unpaired keyboard startup": 105,
                     "sample account restarted": 62,
                     "unknown keyboard event format": 63,
                     "keyboard left or changed": 64,

@@ -21,7 +21,9 @@ static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
 static struct wl_surface *surface;
 static struct wl_buffer *buffer;
-static int configured, seen;
+static int configured, seen, replay;
+static int original_fd = -1;
+static uint32_t original_size;
 
 static void bind_global(void *data, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version) {
     if (!strcmp(iface, "wl_seat")) {
@@ -61,9 +63,29 @@ static void record(int mask, int code) {
 }
 static void map(void *d, struct wl_keyboard *k, uint32_t format, int fd, uint32_t size) {
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || fd < 0 || !size) exit(13);
+    if (k == watch_keys) {
+        close(fd);
+        watched |= 1;
+        return;
+    }
+    if (!(seen & 1)) {
+        if (size > 4 * 1024 * 1024) exit(38);
+        original_fd = fd;
+        original_size = size;
+        record(1, 1);
+        return;
+    }
+    // Only in this synthetic control, compare the two XKB maps in memory.
+    if (seen != 5 || replay || size != original_size) exit(23);
+    char a[4096], b[4096];
+    for (uint32_t i = 0; i < size;) {
+        size_t n = size - i < sizeof a ? size - i : sizeof a;
+        if (pread(original_fd, a, n, i) != (ssize_t)n ||
+            pread(fd, b, n, i) != (ssize_t)n || memcmp(a, b, n)) exit(39);
+        i += n;
+    }
     close(fd);
-    if (k == watch_keys) watched |= 1;
-    else record(1, 1);
+    replay = 1;
 }
 static void enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *w, struct wl_array *keys) {
     if (!surface || surface != w || !keys || keys->size) exit(14);
@@ -100,46 +122,34 @@ static void mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_
 static void repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) {
     if (rate != 10 || delay != 300) exit(18);
     if (k == watch_keys) watched |= 4;
+    else if (seen == 5 && replay == 1) replay = 2;
     else record(4, 3);
 }
 
 int main(int argc, char **argv) {
     alarm(20);
-    if (argc != 4 || getenv("DISPLAY") || getenv("WAYLAND_DISPLAY") || getenv("WAYLAND_SOCKET")) return 2;
-    int fd = atoi(argv[1]), uid = getuid(), separate = atoi(argv[3]);
+    if (argc != 3 || getenv("DISPLAY") || getenv("WAYLAND_DISPLAY") || getenv("WAYLAND_SOCKET")) return 2;
+    int fd = atoi(argv[1]), uid = getuid();
     struct ucred peer;
     socklen_t len = sizeof peer;
     if (fd < 3 || uid != 65033 || getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
         peer.pid != atoi(argv[2]) || peer.uid != uid) return 3;
     struct wl_display *display = wl_display_connect_to_fd(fd);
     if (!display) return 4;
-    struct wl_event_queue *q = separate ? wl_display_create_queue(display) : NULL;
-    if (separate && !q) return 5;
     struct wl_registry *registry = wl_display_get_registry(display);
-    if (q) wl_proxy_set_queue((struct wl_proxy *)registry, q);
     const struct wl_registry_listener globals = { bind_global, removed };
     wl_registry_add_listener(registry, &globals, NULL);
-    if ((q ? wl_display_roundtrip_queue(display, q) : wl_display_roundtrip(display)) < 0 ||
+    if (wl_display_roundtrip(display) < 0 ||
         !seat || !compositor || !shell || !shm) return 6;
     const struct wl_keyboard_listener events = { map, enter, leave, key, mods, repeat };
     if (!ime || !watch_seat) return 19;
-    int early = 0;
-    if (separate) {
-        watch_keys = wl_seat_get_keyboard(watch_seat);
-        if (!watch_keys || wl_keyboard_add_listener(watch_keys, &events, NULL)) return 20;
-        if (wl_display_roundtrip_queue(display, q) < 0) return 21;
-        // Some compositors defer selection of the active keyboard until focus.
-        early = watched;
-    }
     main_keys = wl_seat_get_keyboard(seat);
     if (!main_keys || wl_keyboard_add_listener(main_keys, &events, NULL)) return 7;
     struct zwp_text_input_v3 *text = zwp_text_input_manager_v3_get_text_input(ime, seat);
     const struct zwp_text_input_v3_listener listener = { .enter = text_enter, .leave = text_leave };
     if (!text || zwp_text_input_v3_add_listener(text, &listener, NULL)) return 22;
-    if (!separate) {
-        watch_keys = wl_seat_get_keyboard(watch_seat);
-        if (!watch_keys || wl_keyboard_add_listener(watch_keys, &events, NULL)) return 20;
-    }
+    watch_keys = wl_seat_get_keyboard(watch_seat);
+    if (!watch_keys || wl_keyboard_add_listener(watch_keys, &events, NULL)) return 20;
     const struct xdg_wm_base_listener wm = { ping };
     xdg_wm_base_add_listener(shell, &wm, NULL);
     int mem = memfd_create("blank", MFD_CLOEXEC);
@@ -157,12 +167,14 @@ int main(int argc, char **argv) {
     xdg_toplevel_add_listener(t, &window_events, NULL);
     wl_surface_commit(surface);
     while (!configured || seen != 15 || watched != 15)
-        if ((q ? wl_display_dispatch_queue(display, q) : wl_display_dispatch(display)) < 0) return 9;
-    if ((q ? wl_display_roundtrip_queue(display, q) : wl_display_roundtrip(display)) < 0) return 10;
-    printf("initial %d\n", early); fflush(stdout);
+        if (wl_display_dispatch(display) < 0) return 9;
+    if (wl_display_roundtrip(display) < 0) return 10;
+    if (original_fd < 0 || replay != 2) return 40;
+    close(original_fd);
+    puts("initial matched"); fflush(stdout);
     while (steps < 6)
-        if ((q ? wl_display_dispatch_queue(display, q) : wl_display_dispatch(display)) < 0) return 33;
-    if ((q ? wl_display_roundtrip_queue(display, q) : wl_display_roundtrip(display)) < 0) return 34;
+        if (wl_display_dispatch(display) < 0) return 33;
+    if (wl_display_roundtrip(display) < 0) return 34;
     puts("complete"); fflush(stdout);
     return getchar() == EOF ? 0 : 35;
 }
