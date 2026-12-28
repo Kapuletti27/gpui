@@ -1,13 +1,13 @@
 name: Telegram sample input with GPUI under private Sway
 'on':
   push:
-    branches: ['verify/wayland-telegram-ce3567f4-ready-28']
+    branches: ['verify/wayland-7ec90f09-dual-28']
 
 permissions:
   contents: read
 
 concurrency:
-  group: telegram-sample-wayland-ce3567f4-ready-28
+  group: telegram-sample-wayland-7ec90f09-dual-28
   cancel-in-progress: false
 
 jobs:
@@ -16,7 +16,10 @@ jobs:
       github.repository == 'Kapuletti27/gpui' &&
       github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
       github.event.repository.private == false && github.event.repository.fork == true &&
-      github.event.deleted == false
+      github.event.deleted == false && github.event.created == true &&
+      github.run_attempt == 1 && github.event.forced == false &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.after == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -33,17 +36,21 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == 60d016e69e58f80387f122eee9d37aa05dff334c ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == f2eaa7be43dca506376689c963f62450b9dacc71 ]]
           sha256sum --strict -c - <<'SHA256SUMS'
-          9f8a55f64f1ff0c7000e0427f77b04671b543936a517e44a9c8f0d3b58b4bd84  .probe/telegram/app-pair/build.py
-          61cb57ae8d7334f07eb9e9a1cfa2beb2a4dafccdfae5decb6b68d4c3d46711ba  .probe/telegram/app-pin/wayland-repeat-b30565e7.patch
-          649768501ffdb150a2eb403032221f78b30472e93f3f49e4fbba1cd49b128001  .probe/telegram/current-build/bootstrap.py
-          7d77f477ea891bf1a7fc9805fdcb05a9be1757a913823b72723211982858e2b6  .probe/telegram/debug-bundle/pack.py
-          c89f929e32315875cec60be59bcedf3cbf075c00f3faf2cccdc65332fd2c6ef3  .probe/telegram/flow/run.py
-          6be3390a1657087ee345ac6aab0c3b6a7b8cbec09526978f158bd008d97d4a4b  .probe/telegram/offline-run/Dockerfile
-          f081a2e71102c40f186c00c2ac2f87d119731c838f448ea91e08adaa16088de3  .probe/telegram/offline-run/run.py
+          e62113bead4da768a364db1179ef9fe7d676ade82ee59c4322182f52c9a0a4a3  .probe/telegram/app-pair/build.py
+          264973c9c7a4ad56d83588ba656b1913a91f0e86f21a4c45d4b748f4df992cab  .probe/telegram/app-pin/physical-release-test.patch
+          03d3a6cb7231dc3d8938393f52c886d5a3350a6060fe60866f19a84eec562b4d  .probe/telegram/app-pin/wayland-repeat-b0459f8e.patch
+          5f8e04584135e910656f5be3d94389059f43ec547c5c67e96442796181aaa27c  .probe/telegram/current-build/bootstrap.py
+          61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f  .probe/telegram/debug-bundle/pack.py
+          731fbe5e80b3f45e58377138a8f4292f06fcac480ce6abde51277d866d03ea1a  .probe/telegram/dual.c
+          b67b6bae516eb9b81f4f511c9b791d10f2915967083a694226b1ce8b2ebc3601  .probe/telegram/dual_probe.py
+          334414b31657d8d10df60004301b18d3999d52b61b320dba4e15fdb03043ba8e  .probe/telegram/flow/run.py
+          31f7b536f24cdefed387daf87800770401a555b8f08847e0643f4fe164ea42cf  .probe/telegram/native_release.py
+          98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805  .probe/telegram/offline-run/Dockerfile
+          1d4e6ff56546807cc031ea831adcbbb1d8a28ffdc5930b37fa6431c3991653ff  .probe/telegram/offline-run/run.py
           d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583  .probe/telegram/sample-export/check.py
-          e6f2994cdc96845f067a7891af908e5f02904aa238fd01afb1aa27062b1f8e12  .probe/telegram/sample-input/driver.py
+          6d9fba89b88e8c5e6f889d9e4faf8af9c0b9351790d281fb584c8046148a036c  .probe/telegram/sample-input/driver.py
           81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c  .probe/telegram/sample-input/observer.py
           5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef  .probe/telegram/sway-final/.probe/wayland-sway/keyboard.c
           ed0c4576d918c2049ceca299bb66874c0dbe8e7c920f3f61c3269d39b9eb4aa7  .probe/telegram/ubuntu-runner/guard.py
@@ -51,7 +58,14 @@ jobs:
           SHA256SUMS
           bash .probe/telegram/ubuntu-runner/prepare.sh
 
-      - name: Build Telegram once and compare the two window libraries offline
+      - name: Check stock repeat failure and seven native Wayland cases
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec /usr/bin/python3 -I -B .probe/telegram/native_release.py
+
+      - name: Check two keyboard subscriptions before building Telegram and comparing offline
         shell: bash
         run: |
           set -euo pipefail

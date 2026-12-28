@@ -14,9 +14,9 @@ import sys
 import time
 import tomllib
 
-APP = "ce3567f41bcdbef7cf46e8faa705e293f0afe7ec"
+APP = "7ec90f09d306fea642d80f18592cf936ec2054a5"
 TOP = [
-    ("packages/Loom", "TelegramMessenger/Loom", "af3bd481c37cbe598feece9143d63f98a56c7a41"),
+    ("packages/Loom", "TelegramMessenger/Loom", "bb8b3753e1004b69ed38ac8c910c392353699e29"),
     ("third-party/widget-sandbox", "TelegramMessenger/widget-sandbox", "db919c1c0c4f1cb292eba3af17740a08448ada25"),
     ("submodules/tlottie", "dkaraush/tlottie", "92df98dc209bc39b1e567ec74a8c86a0af5239de"),
     ("submodules/tinyasr", "dkaraush/tinyasr", "d3834d1ef2eaee087522bed93b2a01e93cf98518"),
@@ -25,14 +25,14 @@ TOP = [
     ("submodules/tgcalls", "TelegramMessenger/tgcalls", "910cd523eda3a51a5e46c30f05106fe9d107b415"),
 ]
 IOS = "submodules/telegram-ios"
-IOS_ORIGINAL = "32c67f0439d687ab81fb288ec40ca7df5f9d5e8b"
-IOS_PUBLIC = "c97d9c5c6f13121ee7a07d28bc79cea30e3a5c77"
+IOS_ORIGINAL = "15e220fd7dcc1fe8b358e0f2857dbd1ad13aa159"
+IOS_PUBLIC = "ab2c2ee06f717e6dbec69c5429e68085cc60f389"
 NESTED = [
     ("third-party/mtproto-engine", "TelegramMessenger/mtproto-engine", "21baadcd1cf22e088d8310c0d86767efb5abff77"),
     ("third-party/td/td", "tdlib/td", "e894536b2f46caad93f997448d2daff9431b19dd"),
 ]
 GENERATOR = "8947c9971fd4c494aaa6b864a637ed14a07d5a4a"
-GPUI = "b30565e7db95ca31d2d253271d4e4f2016c04a1b"
+GPUI = "b0459f8e71d4158a9f16756f32743f3c06c06c99"
 URL = "https://github.com/TelegramMessenger/gpui"
 KIT = Path("packages/Loom/Devkit/gpui")
 

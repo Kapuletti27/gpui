@@ -14,15 +14,15 @@ import subprocess as sp
 import sys
 import tomllib
 
-APP = "ce3567f41bcdbef7cf46e8faa705e293f0afe7ec"
-LOOM = "af3bd481c37cbe598feece9143d63f98a56c7a41"
-PIN = "b30565e7db95ca31d2d253271d4e4f2016c04a1b"
+APP = "7ec90f09d306fea642d80f18592cf936ec2054a5"
+LOOM = "bb8b3753e1004b69ed38ac8c910c392353699e29"
+PIN = "b0459f8e71d4158a9f16756f32743f3c06c06c99"
 URL = "https://github.com/TelegramMessenger/gpui"
-BEFORE = "d75e29a54a6b36c490fa7fe52be3e338b6bc7221"
-AFTER = "2eeccaf3aa2eb431b455309c5e2a08644124717b"
-FIXED_SHA = "518631e7eecb21b147fc44094df54c590d76841b58ee73f6a7fea95c0b8ca129"
-PATCH = Path(__file__).resolve().parents[1] / "app-pin/wayland-repeat-b30565e7.patch"
-PATCH_SHA = "61cb57ae8d7334f07eb9e9a1cfa2beb2a4dafccdfae5decb6b68d4c3d46711ba"
+BEFORE = "901cf43fde3fd4c097a603a7202f68f0e5d1fe53"
+AFTER = "5f8c30f0407e10d24d3401cb2c5568dfe7225697"
+FIXED_SHA = "51e249864fa1ca470ebd2a0b03f04ed1713b5f2bcef538a8fb7a0c1790223f81"
+PATCH = Path(__file__).resolve().parents[1] / "app-pin/wayland-repeat-b0459f8e.patch"
+PATCH_SHA = "03d3a6cb7231dc3d8938393f52c886d5a3350a6060fe60866f19a84eec562b4d"
 CLIENT = "crates/gpui_platform_linux/src/linux/wayland/client.rs"
 KIT = Path("app/packages/Loom/Devkit/gpui")
 LOCK = Path("app/rust/window/Cargo.lock")

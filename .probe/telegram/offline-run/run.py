@@ -11,7 +11,7 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 FILES = {
-    "sample-input/driver.py": "e6f2994cdc96845f067a7891af908e5f02904aa238fd01afb1aa27062b1f8e12",
+    "sample-input/driver.py": "6d9fba89b88e8c5e6f889d9e4faf8af9c0b9351790d281fb584c8046148a036c",
     "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
     "sway-final/.probe/wayland-sway/keyboard.c": "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef",
     "virtual.xml": "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5",
@@ -77,7 +77,8 @@ def container(image, mounts, mode, *arguments):
         *mounts, "--entrypoint=/usr/bin/env", image,
         "-i", "CI=true", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
         "/usr/bin/timeout", "--kill-after=8", "180", "/usr/bin/python3", "-I", "-B",
-        "/probe/sample-input/driver.py", *arguments, "/probe/virtual.xml",
+        "/probe/dual_probe.py" if mode == "S" else "/probe/sample-input/driver.py",
+        *arguments, "/probe/virtual.xml",
     ]
     reply = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=215, check=False,
@@ -87,12 +88,20 @@ def container(image, mounts, mode, *arguments):
         if mode in ("A", "B") and reply.stdout in (b"seed-seen=0\n", b"seed-seen=1\n"):
             seen = int(reply.stdout == b"seed-seen=1\n")
             print(f"probe-{mode}-seed-seen={seen}", file=sys.stderr, flush=True)
+        if mode == "S":
+            for phase, code in re.findall(rb"^failed_phase ([0-8]) trace_code ([0-9]{1,3}) child_exit ", reply.stdout, re.M):
+                print(f"surface-stage={int(phase)} trace-code={int(code)}", file=sys.stderr, flush=True)
+        elif mode in ("A", "B") and reply.stdout in (b"auxiliary=0\n", b"auxiliary=1\n"):
+            bit = int(reply.stdout == b"auxiliary=1\n")
+            print(f"probe-{mode}-auxiliary={bit}", file=sys.stderr, flush=True)
         raise ValueError
     return reply.stdout
 
 
 def run_variant(image, mounts, mode, tg, gpui, evidence):
     output = container(image, mounts, mode, mode, "/app/Telegram", gpui)
+    aux, sep, output = output.partition(b"\n")
+    require(sep and aux in (b"auxiliary=0", b"auxiliary=1"))
     first_line, separator, extra = output.partition(b"\n")
     require(separator and len(extra) <= 180000)
     records = extra.splitlines()
@@ -136,7 +145,7 @@ def run_variant(image, mounts, mode, tg, gpui, evidence):
                     + chunk(b"IDAT", zlib.compress(scan)) + chunk(b"IEND", b""))
     require(not records)
     return (f"{prefix}held={first},{second} slashes_before={before} slashes_after={after} growth_2x500ms=({left}, {right}) "
-            "ordinary_2x500ms=(0, 0)")
+            f"ordinary_2x500ms=(0, 0) auxiliary={int(aux == b'auxiliary=1')}")
 
 
 def service_mounts(xml):
@@ -156,7 +165,14 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--services-only":
         image, xml = sys.argv[2:]
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))
-        require(container(image, service_mounts(xml), "S", "--services-only") == b"services ready\n")
+        mounts = service_mounts(xml)
+        for name, expected in (("dual.c", "731fbe5e80b3f45e58377138a8f4292f06fcac480ce6abde51277d866d03ea1a"),
+                               ("dual_probe.py", "b67b6bae516eb9b81f4f511c9b791d10f2915967083a694226b1ce8b2ebc3601")):
+            verified(BASE / name, expected)
+            mounts += bind(BASE / name, "/probe/" + name)
+        report = container(image, mounts, "S").splitlines()
+        require(report[-2:] == [b"observer_first 1 subscriptions 2, startup 4/4, steps 6/6",
+                               b"observer_first 0 subscriptions 2, startup 4/4, steps 6/6"])
         return
     image, package, patched, xml, tg, a, b = sys.argv[1:]
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))

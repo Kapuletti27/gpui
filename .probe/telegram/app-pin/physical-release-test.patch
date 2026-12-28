@@ -1,0 +1,119 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 901cf43fde3fd4c097a603a7202f68f0e5d1fe53..f0ae2c41e84bd252062154cb44f8a396b16ea039 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -7175,6 +7175,114 @@ mod tests {
+         assert_eq!(send_key(56, Repeated), [("b".to_owned(), true)]);
+     }
+
++    #[test]
++    fn a_key_released_as_a_modifier_stops_repeating() {
++        use wl_keyboard::KeyState::{Pressed, Released};
++
++        const MAP: &str = r#"xkb_keymap {
++            xkb_keycodes "gpui" { <AC11> = 48; <LFSH> = 50; <BKSL> = 51; };
++            xkb_types "gpui" { type "ONE_LEVEL" { modifiers = None; }; };
++            xkb_compat "gpui" { };
++            xkb_symbols "gpui" {
++                key <LFSH> { [ Shift_L ] };
++                key <BKSL> {
++                    symbols[Group1] = [ backslash ],
++                    symbols[Group2] = [ ISO_Level3_Shift ],
++                    repeat = yes
++                };
++                key <AC11> {
++                    symbols[Group1] = [ dead_acute ],
++                    symbols[Group2] = [ Shift_R ],
++                    repeat = yes
++                };
++            };
++        };"#;
++
++        let client = TestClient::connect();
++        let window = client.open_window();
++        let releases = Rc::new(RefCell::new(Vec::new()));
++        window.on_input(Box::new({
++            let releases = releases.clone();
++            move |input| {
++                if let PlatformInput::KeyUp(event) = input {
++                    releases.borrow_mut().push(event.keystroke.key);
++                }
++                gpui::DispatchEventResult::default()
++            }
++        }));
++
++        let keyboard = client.enable_keyboard();
++        let send = |event| client.send(&keyboard, event);
++        send(wl_keyboard::Event::Keymap {
++            format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
++            fd: keymap_file(MAP.as_bytes()),
++            size: MAP.len() as u32,
++        });
++        send(wl_keyboard::Event::RepeatInfo {
++            rate: 25,
++            delay: 300,
++        });
++        send(wl_keyboard::Event::Enter {
++            serial: 1,
++            surface: window.0.surface(),
++            keys: Vec::new(),
++        });
++        let key = |code: u32, state| {
++            send(wl_keyboard::Event::Key {
++                serial: 2,
++                time: 0,
++                key: code - MIN_KEYCODE,
++                state: WEnum::Value(state),
++            });
++        };
++        let switch = |group| {
++            send(wl_keyboard::Event::Modifiers {
++                serial: 3,
++                mods_depressed: 0,
++                mods_latched: 0,
++                mods_locked: 0,
++                group,
++            });
++        };
++
++        key(51, Pressed);
++        let id = client.state().repeat.current_id;
++        switch(1);
++        key(50, Pressed);
++        key(50, Released);
++        assert!(client.state().repeat.interval_for(id).is_some());
++        key(51, Released);
++        assert_eq!(client.state().repeat.interval_for(id), None);
++        assert!(!client.state().pressed_keys.contains_key(&Keycode::new(51)));
++        assert!(releases.borrow().is_empty());
++
++        switch(0);
++        key(51, Pressed);
++        key(51, Released);
++        assert_eq!(releases.take(), ["\\"]);
++
++        let context = new_xkb_context().expect("XKB context");
++        let table = xkb::compose::Table::new_from_buffer(
++            &context,
++            "<dead_acute> <e> : \"é\" eacute\n",
++            "C",
++            xkb::compose::FORMAT_TEXT_V1,
++            xkb::compose::COMPILE_NO_FLAGS,
++        )
++        .expect("compose table");
++        client.state_mut().compose_state = Some(xkb::compose::State::new(
++            &table,
++            xkb::compose::STATE_NO_FLAGS,
++        ));
++        key(48, Pressed);
++        assert!(client.state().repeat.composed.is_some());
++        switch(1);
++        key(48, Released);
++        assert!(client.state().repeat.composed.is_none());
++        assert!(client.state().pressed_keys.is_empty());
++        assert!(releases.borrow().is_empty());
++    }
++
+     #[test]
+     fn a_release_has_the_key_name_of_its_press() {
+         const DIGIT: u32 = 10;

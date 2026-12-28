@@ -237,26 +237,122 @@ def decode_event(line):
     return int(device), name, state
 
 
-def filter_events(stream, events, seeded):
+# GPUI calls get_text_input on the same wl_seat just after get_keyboard.
+# Loom's layout and activation observers may each bind another keyboard.
+# The process trace does not identify connections. Reject ambiguous object
+# numbers, extra text bindings and all invalid or unregistered keyboard events.
+OUT = rb"(?:\[ *[0-9]+\.[0-9]{3}\] +)? *-> +"
+KB_BIND = re.compile(OUT + rb"wl_seat[@#]([1-9]\d*)\.get_keyboard\(new id wl_keyboard[@#]([1-9]\d*)\)\s*$")
+TI_BIND = re.compile(OUT + rb"zwp_text_input_manager_v3[@#][1-9]\d*\.get_text_input\("
+                     rb"new id zwp_text_input_v3[@#][1-9]\d*, wl_seat[@#]([1-9]\d*)\)\s*$")
+
+
+class KeyboardRoute:
+    def __init__(self):
+        self.seats = {}
+        self.main = None
+        self.pending = []
+        self.auxiliary_seen = False
+
+    def feed(self, line):
+        if b".get_keyboard(" in line:
+            m = KB_BIND.fullmatch(line)
+            check(m, "keyboard binding format")
+            seat, device = uints(m.groups(), 2)
+            check(len(self.seats) < 4 and device not in self.seats and seat not in self.seats.values(),
+                  "ambiguous keyboard binding")
+            self.seats[device] = seat
+            return ()
+        if b".get_text_input(" in line:
+            m = TI_BIND.fullmatch(line)
+            check(m, "text input binding format")
+            seat, = uints(m.groups(), 1)
+            check(self.main is None and seat in self.seats.values(), "ambiguous text input seat")
+            self.main = next(k for k, v in self.seats.items() if v == seat)
+            saved, self.pending = self.pending, []
+            return tuple(msg for msg in saved if self.relevant(msg))
+        event = decode_event(line)
+        if event is None:
+            return ()
+        check(event[0] in self.seats, "unbound keyboard")
+        if self.main is None:
+            check(len(self.pending) < 32 and event[1] in START, "invalid before text input")
+            self.pending.append(event)
+            return ()
+        return (event,) if self.relevant(event) else ()
+
+    def relevant(self, event):
+        if event[0] == self.main:
+            return True
+        # A second observer can never satisfy a step of the primary trace.
+        device, kind, state = event
+        check(device in self.seats and kind in START | {"key"}, "unknown observer")
+        if kind == "key":
+            check(state[0] == 43, "unexpected observer key")
+        self.auxiliary_seen = True
+        return False
+
+
+def filter_events(stream, events, seeded, faults, route):
     try:
         for line in io.BufferedReader(stream):
             if line.rstrip().endswith(OFFLINE):
                 check(not seeded.is_set(), "sample account restarted")
                 seeded.set()
-            event = decode_event(line)
-            if event is not None:
+            for event in route.feed(line):
                 events.put(event)
-    except (Invalid, ValueError, OSError):
-        pass
+    except (Invalid, ValueError, OSError) as exc:
+        if faults is not None:
+            # No log data, device numbers, key values or exception text leave this thread.
+            if isinstance(exc, Invalid):
+                faults.append({
+                    "keyboard binding format": 96,
+                    "text input binding format": 97,
+                    "ambiguous keyboard binding": 98,
+                    "ambiguous text input seat": 99,
+                    "unbound keyboard": 100,
+                    "invalid before text input": 101,
+                    "unexpected observer key": 102,
+                    "sample account restarted": 62,
+                    "unknown keyboard event format": 63,
+                    "keyboard left or changed": 64,
+                    "XKB map": 65,
+                    "unexpected surface or keys at focus": 66,
+                }.get(str(exc), 67))
+            else:
+                faults.append(68)
     finally:
         events.put(None)
+
+
+def readiness_exit(trace, exc):
+    # Only after the empty field was confirmed. All checks still fail closed.
+    reason = str(exc)
+    if reason == "lost keyboard, focus or protocol trace":
+        return trace.faults[0] if trace.faults else 61
+    if reason == "missing client keyboard event":
+        if trace.route.main is None:
+            return 103 if trace.route.seats else 104
+        flags = ("keymap", "enter", "repeat_info", "modifiers")
+        return 80 + sum(1 << i for i, name in enumerate(flags) if name not in trace.seen)
+    if reason == "unexpected initial keyboard state":
+        return {"key": 71, "repeat_info": 72, "modifiers": 73}.get(trace.last_kind, 74)
+    return {
+        "no offline sample account confirmation": 60,
+        "keyboard changed": 69,
+        "keyboard reset": 70,
+        "unexpected client keyboard event": 75,
+    }.get(reason, 35)
 
 
 class ClientTrace:
     def __init__(self, observer):
         self.events = queue.Queue(maxsize=128)
         self.seeded = threading.Event()
-        threading.Thread(target=filter_events, args=(observer.stderr, self.events, self.seeded),
+        self.faults = []
+        self.route = KeyboardRoute()
+        self.last_kind = None
+        threading.Thread(target=filter_events, args=(observer.stderr, self.events, self.seeded, self.faults, self.route),
                          daemon=True).start()
         self.device = None
         self.seen = set()
@@ -269,6 +365,7 @@ class ClientTrace:
             raise Invalid("missing client keyboard event") from None
         check(event is not None, "lost keyboard, focus or protocol trace")
         device, name, state = event
+        self.last_kind = name
         if self.device is None:
             self.device = device
         check(device == self.device, "keyboard changed")
@@ -276,6 +373,9 @@ class ClientTrace:
 
     def ready(self):
         check(self.seeded.wait(4), "no offline sample account confirmation")
+        self.expect_keyboard()
+
+    def expect_keyboard(self):
         deadline = time.monotonic() + 3
         expected = {"keymap": (), "enter": (), "repeat_info": (10, 300), "modifiers": (0, 0, 0, 0)}
         while self.seen != START:
@@ -450,10 +550,15 @@ def run(mode, binary, library_sha, xml):
         try:
             confirm_empty(observer)
             stage = 35
-            trace.ready()
+            try:
+                trace.ready()
+            except Invalid as exc:
+                stage = readiness_exit(trace, exc)
+                raise
         except Exception:
             print("seed-seen=1" if trace.seeded.is_set() else "seed-seen=0", flush=True)
             raise
+        print(f"auxiliary={int(trace.route.auxiliary_seen)}", flush=True)
         stage = 36
         loaded = loaded_library(observer, binary, library_sha)
         stage = 37

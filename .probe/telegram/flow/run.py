@@ -17,26 +17,30 @@ PY = ["/usr/bin/python3", "-I", "-B", "-X", "utf8"]
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 # https://github.com/docker-library/repo-info/blob/21aca2ee9a79b1c7a54aa95a7bddf214aeb7f3ec/repos/ubuntu/remote/24.04.md#L20-L39
 UBUNTU = "ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a"
-APP = "ce3567f41bcdbef7cf46e8faa705e293f0afe7ec"
-LOOM = "af3bd481c37cbe598feece9143d63f98a56c7a41"
-PIN = "b30565e7db95ca31d2d253271d4e4f2016c04a1b"
+APP = "7ec90f09d306fea642d80f18592cf936ec2054a5"
+LOOM = "bb8b3753e1004b69ed38ac8c910c392353699e29"
+PIN = "b0459f8e71d4158a9f16756f32743f3c06c06c99"
 XML = "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5"
 LIB = "libloom_gpui.so"
 CI = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}
 # The public job runs only this exact set of inputs.
 FILES = {
-    "app-pair/build.py": "9f8a55f64f1ff0c7000e0427f77b04671b543936a517e44a9c8f0d3b58b4bd84",
-    "app-pin/wayland-repeat-b30565e7.patch": "61cb57ae8d7334f07eb9e9a1cfa2beb2a4dafccdfae5decb6b68d4c3d46711ba",
-    "current-build/bootstrap.py": "649768501ffdb150a2eb403032221f78b30472e93f3f49e4fbba1cd49b128001",
-    "debug-bundle/pack.py": "7d77f477ea891bf1a7fc9805fdcb05a9be1757a913823b72723211982858e2b6",
-    "offline-run/Dockerfile": "6be3390a1657087ee345ac6aab0c3b6a7b8cbec09526978f158bd008d97d4a4b",
-    "offline-run/run.py": "f081a2e71102c40f186c00c2ac2f87d119731c838f448ea91e08adaa16088de3",
+    "app-pair/build.py": "e62113bead4da768a364db1179ef9fe7d676ade82ee59c4322182f52c9a0a4a3",
+    "app-pin/physical-release-test.patch": "264973c9c7a4ad56d83588ba656b1913a91f0e86f21a4c45d4b748f4df992cab",
+    "app-pin/wayland-repeat-b0459f8e.patch": "03d3a6cb7231dc3d8938393f52c886d5a3350a6060fe60866f19a84eec562b4d",
+    "current-build/bootstrap.py": "5f8e04584135e910656f5be3d94389059f43ec547c5c67e96442796181aaa27c",
+    "debug-bundle/pack.py": "61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f",
+    "dual.c": "731fbe5e80b3f45e58377138a8f4292f06fcac480ce6abde51277d866d03ea1a",
+    "dual_probe.py": "b67b6bae516eb9b81f4f511c9b791d10f2915967083a694226b1ce8b2ebc3601",
+    "native_release.py": "31f7b536f24cdefed387daf87800770401a555b8f08847e0643f4fe164ea42cf",
+    "offline-run/Dockerfile": "98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805",
+    "offline-run/run.py": "1d4e6ff56546807cc031ea831adcbbb1d8a28ffdc5930b37fa6431c3991653ff",
     "sample-export/check.py": "d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583",
-    "sample-input/driver.py": "e6f2994cdc96845f067a7891af908e5f02904aa238fd01afb1aa27062b1f8e12",
+    "sample-input/driver.py": "6d9fba89b88e8c5e6f889d9e4faf8af9c0b9351790d281fb584c8046148a036c",
     "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
     "sway-final/.probe/wayland-sway/keyboard.c": "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef",
     "ubuntu-runner/guard.py": "ed0c4576d918c2049ceca299bb66874c0dbe8e7c920f3f61c3269d39b9eb4aa7",
-    "ubuntu-runner/prepare.sh": "c996d255dcad735df27e6d521984432f3b08a60e03128fc5dac942858d84d28e"
+    "ubuntu-runner/prepare.sh": "c996d255dcad735df27e6d521984432f3b08a60e03128fc5dac942858d84d28e",
 }
 
 
@@ -56,16 +60,16 @@ def verified(stock, bundle, pair):
     report = json.loads((pair / "pair.json").read_text())
     a, b = report["A"], report["B"]
     check(pack["app"] == report["telegram_commit"] == APP and pack["loom"] == report["loom_commit"] == LOOM
-          and report["patch_sha256"] == FILES["app-pin/wayland-repeat-b30565e7.patch"]
+          and report["patch_sha256"] == FILES["app-pin/wayland-repeat-b0459f8e.patch"]
           and report["cargo_offline"] is True and report["loopback_required"] is False
           and all(report["toolchain"][t].startswith(t + " 1.100.0 ") for t in ("cargo", "rustc")),
           "unexpected application, Loom or toolchain")
     check(a["gpui_commit"] == PIN and b["gpui_commit"] != PIN and re.fullmatch("[a-f0-9]{40}", b["gpui_commit"])
           and a["graph_sha256"] == b["graph_sha256"] and re.fullmatch("[a-f0-9]{64}", a["graph_sha256"])
-          and a["handler_blob"] == "d75e29a54a6b36c490fa7fe52be3e338b6bc7221"
-          and b["handler_blob"] == "2eeccaf3aa2eb431b455309c5e2a08644124717b"
-          and a["handler_sha256"] == "4bb1b004bf9bff70e6cc67692556b01ed00f28a7862cbab26ede808bf2776992"
-          and b["handler_sha256"] == "518631e7eecb21b147fc44094df54c590d76841b58ee73f6a7fea95c0b8ca129",
+          and a["handler_blob"] == "901cf43fde3fd4c097a603a7202f68f0e5d1fe53"
+          and b["handler_blob"] == "5f8c30f0407e10d24d3401cb2c5568dfe7225697"
+          and a["handler_sha256"] == "b20e699e23d9632865fedde227a1e334dee6c2ddc54b18f54d5b605ccc1cfca5"
+          and b["handler_sha256"] == "51e249864fa1ca470ebd2a0b03f04ed1713b5f2bcef538a8fb7a0c1790223f81",
           "wrong GPUI source or graph")
     raw = (stock / "app/packages/TelegramHost/.build/debug/Telegram").resolve(strict=True)
     tg, first, second = digest(bundle / "Telegram.bin"), digest(bundle / "lib" / LIB), digest(pair / LIB)
@@ -110,6 +114,10 @@ def failure_hint(job, label):
                 print("hint=" + tag.decode(), flush=True)
         for mode, code in re.findall(rb"^probe-(a|b|s)-exit=(\d{1,3})$", tail, flags=re.M):
             print(f"probe-{mode.decode()}-exit={int(code)}", flush=True)
+        for phase, code in re.findall(rb"^surface-stage=([0-8]) trace-code=(\d{1,3})$", tail, flags=re.M):
+            print(f"surface-stage={int(phase)} trace-code={int(code)}", flush=True)
+        for mode, aux in re.findall(rb"^probe-(a|b)-auxiliary=([01])$", tail, flags=re.M):
+            print(f"probe-{mode.decode()}-auxiliary={int(aux)}", flush=True)
         for mode, seen in re.findall(rb"^probe-(a|b)-seed-seen=([01])$", tail, flags=re.M):
             print(f"probe-{mode.decode()}-seed-seen={int(seen)}", flush=True)
 
@@ -121,7 +129,7 @@ def main():
           and platform.freedesktop_os_release()["VERSION_CODENAME"] == "noble"
           and all(e.get(k) == v for k, v in CI.items()) and e["REPOSITORY_PRIVATE"] == "false"
           and e["GITHUB_REPOSITORY"] == "Kapuletti27/gpui" and e["GITHUB_ACTOR"] == "Kapuletti27"
-          and e["GITHUB_REF"] == "refs/heads/verify/wayland-telegram-ce3567f4-ready-28"
+          and e["GITHUB_REF"] == "refs/heads/verify/wayland-7ec90f09-dual-28"
           and e["GITHUB_EVENT_NAME"] == "push", "unexpected runner")
     ubuntu = sys.argv[1] if len(sys.argv) == 2 else e.get("UBUNTU", UBUNTU)
     check(len(sys.argv) <= 2 and ubuntu == UBUNTU, "wrong Ubuntu linux/amd64 digest")
@@ -162,11 +170,12 @@ def main():
     sample_env = clean | CI | {key: e[key] for key in (
         "RUNNER_TEMP", "GITHUB_REPOSITORY", "GITHUB_ACTOR", "REPOSITORY_PRIVATE")}
     phase("services", [*PY, BASE / "offline-run/run.py", "--services-only", image, xml], sample_env)
+    print("Two private surfaces, both observer orders, 4/4 startup events and 6/6 input steps each.", flush=True)
     phase("stock", [*PY, BASE / "current-build/bootstrap.py", stock, "--mode", "build"], compiler)
     phase("bundle", [*PY, BASE / "debug-bundle/pack.py", stock, bundle], compiler)
     phase("pair", [*PY, BASE / "app-pair/build.py", stock, pair, "--cargo-offline"], clean | CI)
     tg, a, b = verified(stock, bundle, pair)
-    print(f"telegram_commit={APP} loom={LOOM} gpui_base={PIN} handler_patch={FILES['app-pin/wayland-repeat-b30565e7.patch']}",
+    print(f"telegram_commit={APP} loom={LOOM} gpui_base={PIN} handler_patch={FILES['app-pin/wayland-repeat-b0459f8e.patch']}",
           flush=True)
     result = phase("sample", [*PY, BASE / "offline-run/run.py", image, bundle, pair / LIB, xml, tg, a, b],
                    sample_env, capture=True).decode("ascii").splitlines()
@@ -174,7 +183,7 @@ def main():
     for line, mode, sha in zip(result[1:], ("A", "B"), (a, b), strict=True):
         prefix = f"{mode} sample=confirmed Telegram={tg} GPUI={sha} "
         row = re.fullmatch(re.escape(prefix) + r"held=(\d{1,3}),(\d{1,3}) slashes_before=(\d{1,3}) slashes_after=(\d{1,3}) growth_2x500ms=\((\d{1,3}), (\d{1,3})\) "
-                           r"ordinary_2x500ms=\(0, 0\)", line)
+                           r"ordinary_2x500ms=\(0, 0\) auxiliary=[01]", line)
         check(row is not None, "unexpected sample result")
         first, second, before, after, left, right = map(int, row.groups())
         check(first <= before and before + left + right <= after <= 255 - second

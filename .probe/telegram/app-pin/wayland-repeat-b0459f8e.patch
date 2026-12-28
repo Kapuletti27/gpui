@@ -1,0 +1,48 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 901cf43fde3fd4c097a603a7202f68f0e5d1fe53..5f8c30f0407e10d24d3401cb2c5568dfe7225697 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -3488,25 +3488,30 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         drop(state);
+                         focused_window.handle_input(input);
+                     }
+-                    wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+-                        let mut keystroke =
+-                            keystroke_from_xkb(keymap_state, state.modifiers, keycode);
+-                        // Shift may be up already, or a dead key composed another character.
+-                        if let Some(key) = state.pressed_keys.remove(&keycode) {
+-                            keystroke.key = key;
+-                        }
+-                        let input = PlatformInput::KeyUp(KeyUpEvent { keystroke });
+-
+-                        if state.repeat.current_keycode == Some(keycode) {
+-                            state.repeat.current_keycode = None;
+-                        }
++                    wl_keyboard::KeyState::Released => {
++                        // A layout change can turn the held key into a modifier. Its
++                        // release still ends the physical press and any pending repeat.
++                        let keystroke = (!keysym.is_modifier_key())
++                            .then(|| keystroke_from_xkb(keymap_state, state.modifiers, keycode));
++                        let pressed = state.pressed_keys.remove(&keycode);
++                        state
++                            .repeat
++                            .current_keycode
++                            .take_if(|held| *held == keycode);
+                         state
+                             .repeat
+                             .composed
+                             .take_if(|(composed, _)| *composed == keycode);
+
++                        let Some(mut keystroke) = keystroke else {
++                            return;
++                        };
++                        // Shift may be up already, or a dead key composed another character.
++                        if let Some(key) = pressed {
++                            keystroke.key = key;
++                        }
+                         drop(state);
+-                        focused_window.handle_input(input);
++                        focused_window.handle_input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+                     }
+                     _ => {}
+                 }

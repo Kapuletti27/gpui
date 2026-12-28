@@ -12,8 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-APP = "ce3567f41bcdbef7cf46e8faa705e293f0afe7ec"
-LOOM = "af3bd481c37cbe598feece9143d63f98a56c7a41"
+APP = "7ec90f09d306fea642d80f18592cf936ec2054a5"
+LOOM = "bb8b3753e1004b69ed38ac8c910c392353699e29"
 HOST = "app/packages/TelegramHost"
 KIT = "app/packages/Loom/Devkit/gpui"
 SO = "libloom_gpui.so"
