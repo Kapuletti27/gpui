@@ -1,0 +1,65 @@
+name: Check GPUI keyboard startup on a blank Wayland surface
+'on':
+  push:
+    branches: ['verify/wayland-blank-startup-f2eaa7be']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'Kapuletti27/gpui' && github.actor == 'Kapuletti27' &&
+      github.triggering_actor == 'Kapuletti27' && github.event.repository.private == false &&
+      github.event.repository.fork == true && github.event.deleted == false &&
+      github.event.created == true && github.event.forced == false && github.run_attempt == 1 &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.after == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .probe/telegram
+      - name: Check fixture, startup protocol and parser on two fresh offline displays
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git show -s --format=%P HEAD) == f2eaa7be43dca506376689c963f62450b9dacc71 ]]
+          cd .probe/telegram
+          sha256sum --strict -c - <<'SHA256SUMS'
+          e6f2994cdc96845f067a7891af908e5f02904aa238fd01afb1aa27062b1f8e12  sample-input/driver.py
+          81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c  sample-input/observer.py
+          5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef  sway-final/.probe/wayland-sway/keyboard.c
+          6be3390a1657087ee345ac6aab0c3b6a7b8cbec09526978f158bd008d97d4a4b  offline-run/Dockerfile
+          899a8b85ab98733f3330dc3d36493946c160b8fe35da1ab95b2cddcf4f506c8c  blank.c
+          537ec1ee43b4dc94363b4044bad9284ec77d18d552d0ac31f6cda797b0816eb2  blank_probe.py
+          SHA256SUMS
+          temp=$(mktemp -d "$RUNNER_TEMP/blank-XXXXXXXX")
+          dest=$temp/fixture
+          mkdir -p "$dest/sample-input" "$dest/sway-final/.probe/wayland-sway"
+          cp blank.c blank_probe.py "$dest/"
+          cp sample-input/{driver,observer}.py "$dest/sample-input/"
+          cp sway-final/.probe/wayland-sway/keyboard.c "$dest/sway-final/.probe/wayland-sway/"
+          rev=4b9cc29664f178cf380ccfe7f98405d38dffda3c
+          git init --quiet "$temp/xml"
+          GIT_TERMINAL_PROMPT=0 git -C "$temp/xml" fetch -q --depth=1 --no-tags https://github.com/atx/wtype.git "$rev"
+          git -C "$temp/xml" cat-file blob "$rev:protocol/virtual-keyboard-unstable-v1.xml" > "$dest/virtual.xml"
+          echo "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5  $dest/virtual.xml" | sha256sum --strict -c -
+          chmod 755 "$dest" "$dest/sample-input" "$dest/sway-final" "$dest/sway-final/.probe" "$dest/sway-final/.probe/wayland-sway"
+          chmod 644 "$dest"/{blank.c,blank_probe.py,virtual.xml,sample-input/*.py,sway-final/.probe/wayland-sway/keyboard.c}
+          ubuntu=ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+          sed 's/libwayland-dev /libwayland-dev wayland-protocols /' offline-run/Dockerfile |
+            docker build -q --platform=linux/amd64 --build-arg "UBUNTU=$ubuntu" --iidfile "$temp/image" -
+          image=$(cat "$temp/image")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker run --pull=never --rm --init --log-driver=none --network=none --ipc=private \
+            --read-only --user=65033:65033 --cap-drop=ALL --security-opt=no-new-privileges \
+            --pids-limit=160 --ulimit=core=0:0 --shm-size=128m --memory=1g \
+            --tmpfs=/tmp:exec,nosuid,nodev,size=256m,mode=1777 --workdir=/tmp \
+            --mount "type=bind,src=$dest,dst=/probe,readonly,bind-recursive=disabled" \
+            --entrypoint=/usr/bin/env "$image" -i CI=true PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            /usr/bin/timeout --kill-after=5 100 /usr/bin/python3 -I -B /probe/blank_probe.py
