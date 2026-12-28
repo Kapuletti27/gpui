@@ -1,0 +1,34 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index d75e29a54a6b36c490fa7fe52be3e338b6bc7221..2eeccaf3aa2eb431b455309c5e2a08644124717b 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -3499,14 +3499,28 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         drop(state);
+                         focused_window.handle_input(input);
+                     }
+-                    _ => {}
++                    _ => {
++                        stop_filtered_repeat(&mut state.repeat.current_keycode, keycode, key_state);
++                    }
+                 }
+             }
+             _ => {}
+         }
+     }
+ }
+ 
++// A layout change may turn a repeating character into a modifier. Its
++// release still ends the repeat, without sending a key-up to a new window.
++fn stop_filtered_repeat(
++    repeating: &mut Option<Keycode>,
++    keycode: Keycode,
++    state: wl_keyboard::KeyState,
++) {
++    if state == wl_keyboard::KeyState::Released {
++        repeating.take_if(|held| *held == keycode);
++    }
++}
++
+ fn keymap_from_fd(context: &xkb::Context, fd: OwnedFd, size: usize) -> anyhow::Result<xkb::Keymap> {
+     let file = File::from(fd);
+     anyhow::ensure!(
