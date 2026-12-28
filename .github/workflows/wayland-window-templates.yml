@@ -1,0 +1,82 @@
+name: Check the Telegram window library with export templates
+'on':
+  push:
+    branches: ['verify/wayland-window-ce3567f4-templates-28']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wayland-window-ce3567f4-templates-28
+  cancel-in-progress: false
+
+jobs:
+  window:
+    if: >-
+      github.repository == 'Kapuletti27/gpui' &&
+      github.event.repository.private == false && github.event.repository.fork == true &&
+      github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
+      github.ref == 'refs/heads/verify/wayland-window-ce3567f4-templates-28' &&
+      github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .probe/telegram
+
+      - name: Check the five added files and Ubuntu dependencies
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 && $(id -u) != 0 ]]
+          grep -qx VERSION_CODENAME=noble /etc/os-release
+          base=60d016e69e58f80387f122eee9d37aa05dff334c
+          tree=.probe/telegram
+          files=(.github/workflows/wayland-window-templates.yml
+                 "$tree"/{app-pair/build.py,app-pin/wayland-repeat-b30565e7.patch,b-with-templates-28/probe.py,current-build/bootstrap.py})
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == "$base" ]]
+          [[ $(git diff --no-renames --name-status "$base" HEAD) == "$(printf 'A\t%s\n' "${files[@]}")" ]]
+          [[ -z $(git status --porcelain --untracked-files=all) ]]
+          for file in "${files[@]}"; do
+            [[ $(git ls-tree HEAD -- "$file" | cut -d' ' -f1) == 100644 ]]
+          done
+          sha256sum --strict -c - <<'SUMS'
+          d8ee469be759db523038f5529af25dec4cde70aa801605bcc299c8fe8751b2bf  .probe/telegram/app-pair/build.py
+          61cb57ae8d7334f07eb9e9a1cfa2beb2a4dafccdfae5decb6b68d4c3d46711ba  .probe/telegram/app-pin/wayland-repeat-b30565e7.patch
+          04f0716eace1947d254acf83ff108851576745a911525327af4ed3897fb75af3  .probe/telegram/b-with-templates-28/probe.py
+          0af4eedc616dbfbcdf3af8330be0318a924f4a30f9aeb7ebca357109cf71ba58  .probe/telegram/current-build/bootstrap.py
+          SUMS
+
+          sources="$RUNNER_TEMP/tg3576-window-templates.list"
+          cat > "$sources" <<'SOURCES'
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe
+          SOURCES
+          apt=(/usr/bin/apt-get -q -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+               -o APT::Get::List-Cleanup=false -o Acquire::Retries=2 -o Acquire::https::Timeout=40
+               -o DPkg::Lock::Timeout=60 -o APT::Get::AllowUnauthenticated=false)
+          sudo -n "${apt[@]}" update --error-on=any
+          sudo -n /usr/bin/env DEBIAN_FRONTEND=noninteractive "${apt[@]}" -y --no-install-recommends --no-remove install \
+            ca-certificates curl git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm \
+            gperf make perl pkg-config gcc g++ binutils libc-bin libasound2-dev libpulse-dev \
+            libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev \
+            libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libwayland-dev libwebkit2gtk-4.1-dev
+          pkg-config --exists --print-errors wayland-client x11-xcb xcb-randr xcb-xfixes \
+            alsa fontconfig freetype2 xkbcommon xkbcommon-x11 libpulse libpipewire-0.3
+          command -v rustup >/dev/null
+
+      - name: Verify export templates and compile only the patched window library
+        shell: bash
+        env:
+          REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+        run: |
+          set -euo pipefail
+          exec timeout -k 30s 45m /usr/bin/python3 -I -B -X utf8 .probe/telegram/b-with-templates-28/probe.py
