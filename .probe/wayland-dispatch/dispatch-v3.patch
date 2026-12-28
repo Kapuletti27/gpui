@@ -1,0 +1,162 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -9920,6 +9920,158 @@ mod tests {
+         Bounds::new(point(px(x), px(20.25)), size(px(1.0), px(18.75)))
+     }
+ 
++    #[test]
++    #[ignore = "requires a private GPUI_TEST_WAYLAND_DISPLAY with a keyboard and a renderer"]
++    fn releasing_a_key_as_a_modifier_cancels_the_pending_repeat() {
++        use wl_keyboard::KeyState::{Pressed, Released};
++
++        const LFSH: Keycode = Keycode::new(50);
++        const BKSL: Keycode = Keycode::new(51);
++        const MAP: &str = r#"xkb_keymap {
++            xkb_keycodes "gpui" { <LFSH> = 50; <BKSL> = 51; };
++            xkb_types "gpui" { type "ONE_LEVEL" { modifiers = None; }; };
++            xkb_compat "gpui" { };
++            xkb_symbols "gpui" {
++                name[Group1] = "US";
++                name[Group2] = "Neo";
++                key <LFSH> { [ Shift_L ] };
++                key <BKSL> {
++                    symbols[Group1] = [ backslash ],
++                    symbols[Group2] = [ ISO_Level3_Shift ],
++                    repeat = yes
++                };
++            };
++        };"#;
++
++        let environment = GraphicalEnvironment::detect();
++        assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
++        let display =
++            std::env::var_os("GPUI_TEST_WAYLAND_DISPLAY").expect("private Wayland display");
++        assert_eq!(environment.wayland_display.as_ref(), Some(&display));
++        let event_loop = calloop::EventLoop::try_new().expect("Wayland event loop");
++        let (common, _main, _power) = LinuxCommon::new(event_loop.get_signal());
++        let client = WaylandConnection::attach(
++            event_loop.handle(),
++            Rc::new(RefCell::new(common)),
++            &environment,
++            None,
++            None,
++        )
++        .expect("connect to the test compositor");
++        let window = client
++            .open_window(
++                gpui::WindowHandle::<gpui::EmptyView>::new(1.into()).into(),
++                WindowParams {
++                    window_bounds: gpui::WindowBounds::Windowed(Bounds::new(
++                        point(px(0.), px(0.)),
++                        size(px(320.), px(180.)),
++                    )),
++                    titlebar: None,
++                    kind: WindowKind::Normal,
++                    is_movable: true,
++                    app_owns_titlebar_drag: false,
++                    is_resizable: true,
++                    is_minimizable: true,
++                    focus: false,
++                    show: false,
++                    icon: None,
++                    display_id: None,
++                    app_id: None,
++                    window_min_size: None,
++                },
++            )
++            .expect("open a Wayland window");
++
++        let released = Rc::new(RefCell::new(Vec::new()));
++        window.on_input(Box::new({
++            let released = released.clone();
++            move |input| {
++                if let PlatformInput::KeyUp(event) = input {
++                    released.borrow_mut().push(event.keystroke.key);
++                }
++                gpui::DispatchEventResult::default()
++            }
++        }));
++
++        let (keyboard, surface, queue) = {
++            let state = client.0.borrow();
++            (
++                state.wl_keyboard.clone().expect("wl_seat has no keyboard"),
++                state.windows.values().next().expect("window").surface(),
++                state.globals.qh.clone(),
++            )
++        };
++        let connection = Connection::from_backend(keyboard.backend().upgrade().expect("backend"));
++        let send = |event| {
++            <WaylandClientStatePtr as Dispatch<wl_keyboard::WlKeyboard, ()>>::event(
++                &mut WaylandClientStatePtr(Rc::downgrade(&client.0)),
++                &keyboard,
++                event,
++                &(),
++                &connection,
++                &queue,
++            );
++        };
++        send(wl_keyboard::Event::Keymap {
++            format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
++            fd: keymap_file(MAP.as_bytes()),
++            size: MAP.len() as u32,
++        });
++        send(wl_keyboard::Event::RepeatInfo { rate: 1, delay: 0 });
++        send(wl_keyboard::Event::Enter {
++            serial: 1,
++            surface,
++            keys: Vec::new(),
++        });
++        let layout = |serial, group| {
++            send(wl_keyboard::Event::Modifiers {
++                serial,
++                mods_depressed: 0,
++                mods_latched: 0,
++                mods_locked: 0,
++                group,
++            });
++        };
++
++        let key = |serial, code: Keycode, state| {
++            send(wl_keyboard::Event::Key {
++                serial,
++                time: serial,
++                key: code.raw() - MIN_KEYCODE,
++                state: WEnum::Value(state),
++            });
++        };
++        let repeating = || client.0.borrow().repeat.current_keycode;
++
++        layout(2, 0);
++        assert_eq!(client.keyboard_layout().name(), "US");
++        key(3, BKSL, Pressed);
++        assert_eq!(repeating(), Some(BKSL));
++        layout(4, 1);
++        assert_eq!(client.keyboard_layout().name(), "Neo");
++        key(5, LFSH, Pressed);
++        key(6, LFSH, Released);
++        assert_eq!(repeating(), Some(BKSL));
++        assert!(released.borrow().is_empty());
++        key(7, BKSL, Released);
++        assert_eq!(client.keyboard_layout().name(), "Neo");
++        assert_eq!(repeating(), None);
++        assert!(released.borrow().is_empty());
++        key(8, BKSL, Pressed);
++        assert_eq!(repeating(), None);
++        key(9, BKSL, Released);
++        assert!(released.borrow().is_empty());
++
++        layout(10, 0);
++        assert_eq!(client.keyboard_layout().name(), "US");
++        key(11, BKSL, Pressed);
++        assert_eq!(repeating(), Some(BKSL));
++        assert!(released.borrow().is_empty());
++        key(12, BKSL, Released);
++        assert_eq!(repeating(), None);
++        assert_eq!(released.take(), ["\\"]);
++    }
++
+     #[test]
+     fn caches_cursor_rectangle_committed_after_done() {
+         let text_input = FakeImeCursorRectangleSink::default();

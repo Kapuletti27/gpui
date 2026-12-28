@@ -1,0 +1,70 @@
+name: Wayland dispatch on private Sway
+'on':
+  push:
+    branches:
+      - verify/wayland-dispatch-60d016e6-a1bc0e0b
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wayland-dispatch-60d016e6-a1bc0e0b
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: >-
+      github.repository == 'Kapuletti27/gpui' &&
+      github.event.repository.private == false && github.event.repository.fork == true &&
+      github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
+      github.ref == 'refs/heads/verify/wayland-dispatch-60d016e6-a1bc0e0b' &&
+      github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the input tree and run the isolated Dispatch control and fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 ]]
+          grep -qx VERSION_CODENAME=noble /etc/os-release
+          base=60d016e69e58f80387f122eee9d37aa05dff334c
+          probe=.probe/wayland-dispatch
+          files=(.github/workflows/wayland-dispatch.yml "$probe"/{check.sh,dispatch-v3.patch,keyboard.c,wayland-repeat.patch})
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == "$base" ]]
+          [[ $(git diff --no-renames --name-status "$base" HEAD) == "$(printf 'A\t%s\n' "${files[@]}")" ]]
+          [[ -z $(git status --porcelain --untracked-files=all) ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && $(git ls-tree HEAD -- "$file" | cut -d' ' -f1) == 100644 ]]
+          done
+          sha256sum --strict -c - <<'SUMS'
+          2a92815b23c96d7d455dbdcc2f4aed810ff4004e60f2a9572f732debf31766ce  .probe/wayland-dispatch/check.sh
+          443e77db50d87839ce71deaf4c3736c1b5af403a0a0a627ba07313cf066cd6a5  .probe/wayland-dispatch/dispatch-v3.patch
+          5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef  .probe/wayland-dispatch/keyboard.c
+          a7a7af1fc3ca2332f9744cc3b1a0e0a5d6f5005e73f62438bbeda8aff28e4ee7  .probe/wayland-dispatch/wayland-repeat.patch
+          SUMS
+
+          sources="$RUNNER_TEMP/wayland-dispatch.list"
+          cat > "$sources" <<'SOURCES'
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe
+          SOURCES
+          apt=(/usr/bin/apt-get -q -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+               -o APT::Get::List-Cleanup=false -o Acquire::Retries=2 -o DPkg::Lock::Timeout=60)
+          sudo -n "${apt[@]}" update --error-on=any
+          sudo -n /usr/bin/env DEBIAN_FRONTEND=noninteractive "${apt[@]}" -y --no-install-recommends --no-remove install \
+            build-essential pkg-config sway libwayland-bin libwayland-dev libxkbcommon-dev xkb-data \
+            libfontconfig-dev libfreetype-dev fonts-dejavu-core
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+
+          # check.sh fetches only the pinned wtype XML for the private seat and verifies its SHA-256.
+          env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            bash "$probe/check.sh" "$GITHUB_WORKSPACE" "$probe/wayland-repeat.patch" "$probe/keyboard.c"
+          echo 'Dispatch v3 reproduced the stuck key on 60d016e6 and passed with a1bc0e0b.' >> "$GITHUB_STEP_SUMMARY"
