@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import importlib.util
 import os
+import re
 from pathlib import Path
 import socket
 import struct
@@ -55,7 +56,9 @@ def observe(work, keyboard, separate):
         trace = app.ClientTrace(view)
         phase = 0
         try:
-            check(app.response(view, 10) == b'initial\n', 'test surface did not initialize')
+            initial = re.fullmatch(rb'initial ([0-9]|1[0-5])\n', app.response(view, 10))
+            check(initial is not None, 'test surface did not initialize')
+            print('observer_first', separate, 'early_mask', int(initial[1]), flush=True)
             phase = 1
             trace.expect_keyboard()
             for event in [('key', (43, 1)), ('modifiers', (0, 0, 0, 1)),
@@ -69,9 +72,14 @@ def observe(work, keyboard, separate):
             check(trace.route.auxiliary_seen and len(trace.route.seats) == 2, 'need a second keyboard')
             check(trace.device == trace.route.main and not trace.seeded.is_set(), 'unexpected source')
         except app.Invalid as exc:
+            try:
+                status = view.wait(timeout=0.25)
+            except sp.TimeoutExpired:
+                status = 256
             print('failed_phase', phase, 'trace_code', app.readiness_exit(trace, exc),
-                  'child_exit', view.poll(), flush=True)
-            raise
+                  'child_exit', status, 'parse_code', trace.faults[0] if trace.faults else 0,
+                  'bindings', len(trace.route.seats), 'primary', int(trace.route.main is not None), flush=True)
+            raise SystemExit(1) from None
         view.stdin.close()
         check(view.wait(timeout=5) == 0, 'surface exit')
         vk.stdin.close()

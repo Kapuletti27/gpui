@@ -294,8 +294,9 @@ class KeyboardRoute:
 
 
 def filter_events(stream, events, seeded, faults, route):
+    reader = io.BufferedReader(stream)
     try:
-        for line in io.BufferedReader(stream):
+        for line in reader:
             if line.rstrip().endswith(OFFLINE):
                 check(not seeded.is_set(), "sample account restarted")
                 seeded.set()
@@ -323,6 +324,13 @@ def filter_events(stream, events, seeded, faults, route):
                 faults.append(68)
     finally:
         events.put(None)
+        # Report the failure immediately. Keep the writer alive for its own
+        # bounded shutdown, discarding all subsequent bytes without parsing.
+        try:
+            while reader.read(8192):
+                pass
+        except (OSError, ValueError):
+            pass
 
 
 def readiness_exit(trace, exc):

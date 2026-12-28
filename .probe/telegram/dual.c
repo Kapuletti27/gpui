@@ -68,8 +68,13 @@ static void map(void *d, struct wl_keyboard *k, uint32_t format, int fd, uint32_
 static void enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *w, struct wl_array *keys) {
     if (!surface || surface != w || !keys || keys->size) exit(14);
     if (k == main_keys) record(2, 2);
+    else watched |= 2;
 }
 static void leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *w) { exit(15); }
+static void text_enter(void *d, struct zwp_text_input_v3 *t, struct wl_surface *w) {
+    if (!surface || w != surface) exit(36);
+}
+static void text_leave(void *d, struct zwp_text_input_v3 *t, struct wl_surface *w) { exit(37); }
 static void key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t code, uint32_t state) {
     if (code != 43 || state > 1) exit(16);
     if (k != main_keys) return;
@@ -79,7 +84,10 @@ static void key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t
 }
 static void mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {
     if (a || b || c || g > 1) exit(17);
-    if (k != main_keys) return;
+    if (k != main_keys) {
+        watched |= 8;
+        return;
+    }
     if (!(seen & 8)) {
         if (g) exit(31);
         record(8, 4);
@@ -115,14 +123,19 @@ int main(int argc, char **argv) {
         !seat || !compositor || !shell || !shm) return 6;
     const struct wl_keyboard_listener events = { map, enter, leave, key, mods, repeat };
     if (!ime || !watch_seat) return 19;
+    int early = 0;
     if (separate) {
         watch_keys = wl_seat_get_keyboard(watch_seat);
         if (!watch_keys || wl_keyboard_add_listener(watch_keys, &events, NULL)) return 20;
-        if (wl_display_roundtrip_queue(display, q) < 0 || watched != 5) return 21;
+        if (wl_display_roundtrip_queue(display, q) < 0) return 21;
+        // Some compositors defer selection of the active keyboard until focus.
+        early = watched;
     }
     main_keys = wl_seat_get_keyboard(seat);
     if (!main_keys || wl_keyboard_add_listener(main_keys, &events, NULL)) return 7;
-    if (!zwp_text_input_manager_v3_get_text_input(ime, seat)) return 22;
+    struct zwp_text_input_v3 *text = zwp_text_input_manager_v3_get_text_input(ime, seat);
+    const struct zwp_text_input_v3_listener listener = { .enter = text_enter, .leave = text_leave };
+    if (!text || zwp_text_input_v3_add_listener(text, &listener, NULL)) return 22;
     if (!separate) {
         watch_keys = wl_seat_get_keyboard(watch_seat);
         if (!watch_keys || wl_keyboard_add_listener(watch_keys, &events, NULL)) return 20;
@@ -143,10 +156,10 @@ int main(int argc, char **argv) {
     const struct xdg_toplevel_listener window_events = { .configure = resize, .close = closed };
     xdg_toplevel_add_listener(t, &window_events, NULL);
     wl_surface_commit(surface);
-    while (!configured || seen != 15 || watched != 5)
+    while (!configured || seen != 15 || watched != 15)
         if ((q ? wl_display_dispatch_queue(display, q) : wl_display_dispatch(display)) < 0) return 9;
     if ((q ? wl_display_roundtrip_queue(display, q) : wl_display_roundtrip(display)) < 0) return 10;
-    puts("initial"); fflush(stdout);
+    printf("initial %d\n", early); fflush(stdout);
     while (steps < 6)
         if ((q ? wl_display_dispatch_queue(display, q) : wl_display_dispatch(display)) < 0) return 33;
     if ((q ? wl_display_roundtrip_queue(display, q) : wl_display_roundtrip(display)) < 0) return 34;
