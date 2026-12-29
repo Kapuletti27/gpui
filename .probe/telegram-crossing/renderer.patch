@@ -1,0 +1,178 @@
+diff --git a/crates/gpui/src/scene/damage.rs b/crates/gpui/src/scene/damage.rs
+index 991b6c7..e99d02e 100644
+--- a/crates/gpui/src/scene/damage.rs
++++ b/crates/gpui/src/scene/damage.rs
+@@ -286,4 +286,122 @@ impl Damage {
+         }
++        if separate.len() < self.count {
++            // A row crossing a scrollbar can otherwise repaint the entire list.
++            // Cut only within the joined rectangle so that fitting the cuts into
++            // the region limit can't join unrelated changes across a clean gap.
++            for at in 0..separate.len() {
++                let joined = separate[at];
++                let changes = self
++                    .regions()
++                    .iter()
++                    .copied()
++                    .filter(|r| !joined.intersect(*r).is_empty());
++                let limit = joined.area() / 2;
++                if changes.clone().map(|r| r.area()).sum::<i64>() > limit {
++                    continue;
++                }
++                let mut parts = SmallVec::new();
++                for change in changes {
++                    add_part(&mut parts, change);
++                }
++                if separate.len() + parts.len() <= MAX_DAMAGE_REGIONS + 1
++                    && parts.iter().map(|r| r.area()).sum::<i64>() <= limit
++                    && let Some(first) = parts.pop()
++                {
++                    separate[at] = first;
++                    separate.extend(parts);
++                }
++            }
++        }
+         separate
+     }
++
++    /// Original implementation for the offline Linux sample only.
++    #[doc(hidden)]
++    pub fn trial_baseline(&self) -> SmallVec<[DamageRegion; MAX_DAMAGE_REGIONS]> {
++        let mut separate = SmallVec::<[DamageRegion; MAX_DAMAGE_REGIONS]>::new();
++        for &region in self.regions() {
++            let mut region = region;
++            // A joined region can reach one that was checked before.
++            while let Some(at) = separate
++                .iter()
++                .position(|other| !region.intersect(*other).is_empty())
++            {
++                region = region.union(separate.swap_remove(at));
++            }
++            if !region.is_empty() {
++                separate.push(region);
++            }
++        }
++        separate
++    }
++}
++
++// Unmodified helper from TelegramMessenger/gpui 93d20ae (#2807), after the client's pin.
++fn add_part(parts: &mut SmallVec<[DamageRegion; MAX_DAMAGE_REGIONS]>, region: DamageRegion) {
++    // Never more than what is cut off one region by each part.
++    let mut pending = SmallVec::<[DamageRegion; 4 * MAX_DAMAGE_REGIONS]>::new();
++    pending.push(region);
++    while let Some(region) = pending.pop() {
++        if region.is_empty() {
++            continue;
++        }
++        let hit = parts
++            .iter()
++            .map(|part| part.intersect(region))
++            .find(|hit| !hit.is_empty());
++        if let Some(hit) = hit {
++            pending.extend(
++                region
++                    .around(hit)
++                    .into_iter()
++                    .filter(|side| !side.is_empty()),
++            );
++            continue;
++        }
++        // Two that make up a rectangle are one.
++        if let Some(at) = parts
++            .iter()
++            .position(|part| part.union(region).area() == part.area() + region.area())
++        {
++            pending.push(parts.swap_remove(at).union(region));
++            continue;
++        }
++        if parts.len() < MAX_DAMAGE_REGIONS {
++            parts.push(region);
++            continue;
++        }
++        let extra = |first: DamageRegion, second: DamageRegion| {
++            first.union(second).area() - first.area() - second.area()
++        };
++        let mut closest = (0, None);
++        let mut least = i64::MAX;
++        for (at, &first) in parts.iter().enumerate() {
++            let others = parts.iter().enumerate().skip(at + 1);
++            for (other, &second) in others
++                .map(|(other, second)| (Some(other), second))
++                .chain([(None, &region)])
++            {
++                if extra(first, second) < least {
++                    least = extra(first, second);
++                    closest = (at, other);
++                }
++            }
++        }
++        let mut joined = match closest {
++            (at, Some(other)) => {
++                pending.push(region);
++                // The later one first, so that the earlier one stays where it is.
++                let second = parts.swap_remove(other);
++                parts.swap_remove(at).union(second)
++            }
++            (at, None) => parts.swap_remove(at).union(region),
++        };
++        while let Some(at) = parts
++            .iter()
++            .position(|part| !part.intersect(joined).is_empty())
++        {
++            joined = joined.union(parts.swap_remove(at));
++        }
++        parts.push(joined);
++    }
+ }
+diff --git a/crates/gpui_renderer_cpu/src/renderer.rs b/crates/gpui_renderer_cpu/src/renderer.rs
+index 9b6319f..8c8d878 100644
+--- a/crates/gpui_renderer_cpu/src/renderer.rs
++++ b/crates/gpui_renderer_cpu/src/renderer.rs
+@@ -126,3 +126,45 @@ impl CpuRenderer {
+             let damage = self.damage.advance(scene, &changes, target, age);
+-            let regions = damage.separate_regions();
++            // Only linked into the disposable Linux sample. Keep the same executable for both runs.
++            static TRIAL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++            let trial = *TRIAL.get_or_init(|| match std::env::var("GPUI_SAMPLE_ARM").as_deref() {
++                Ok("before") => 1,
++                Ok("after") => 2,
++                Ok("inspect") => 3,
++                _ => 0,
++            });
++            let regions = if trial == 1 {
++                damage.trial_baseline()
++            } else {
++                damage.separate_regions()
++            };
++            if trial == 3 {
++                use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++                static SEEN: AtomicUsize = AtomicUsize::new(0);
++                static DIFFERENT: AtomicUsize = AtomicUsize::new(0);
++                let before = damage.trial_baseline();
++                let area = |r: &[DamageRegion]| r.iter().map(|p| p.area()).sum::<i64>();
++                let n = SEEN.fetch_add(1, Relaxed);
++                let old = area(&before);
++                let new = area(&regions);
++                let mut mismatch = -1_i64;
++                if old != new && DIFFERENT.fetch_add(1, Relaxed) < 192 {
++                    let w = size.width.0 as usize;
++                    let h = size.height.0 as usize;
++                    if w > 0 && h > 0 && w <= 1600 && h <= 1000 {
++                        let mut left = canvas.pixels_from(0, 0).to_vec();
++                        let mut right = left.clone();
++                        self.draw_regions(scene, Canvas::new(&mut left, w, h), &before, Plan::new(&before));
++                        self.draw_regions(scene, Canvas::new(&mut right, w, h), &regions, Plan::new(&regions));
++                        mismatch = left.iter().zip(&right).filter(|(l, r)| l != r).count() as i64;
++                    }
++                }
++                if n < 25000 {
++                    eprintln!("GPUI_SAMPLE {} {} {} {} {} {} {} {} {}", n, size.width.0, size.height.0,
++                        age, before.len(), regions.len(), old, new, mismatch);
++                }
++            }
++            if trial == 1 || trial == 2 {
++                static STARTED: std::sync::Once = std::sync::Once::new();
++                STARTED.call_once(|| eprintln!("GPUI_ARM {trial}"));
++            }
+             let plan = Plan::new(&regions);
