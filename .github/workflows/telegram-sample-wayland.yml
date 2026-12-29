@@ -18,14 +18,15 @@ jobs:
       github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
       github.event.repository.fork == true && github.event.repository.private == false &&
       github.ref == 'refs/heads/verify/wayland-held-release-d967cb30-29' &&
-      github.run_attempt == 1 && github.event.created == true &&
-      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.run_attempt == 1 && github.event.created == false &&
+      github.event.before == '6f7344e6abb3e51e0c4334baf70edbe8e04400a0' &&
       github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
       REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
-      PARENT: e0e150564ed8c1f98f9c67779343b2ab934b5552
+      PARENT: 6f7344e6abb3e51e0c4334baf70edbe8e04400a0
+      PROBE_BASE: e0e150564ed8c1f98f9c67779343b2ab934b5552
       PROTOCOL: 4b9cc29664f178cf380ccfe7f98405d38dffda3c
       BASE: 634dcf17663bde9374bef203a6ad44b768241d48
       CLIENT: d967cb3006b0dec0180770b0358b1970e74dbaba
@@ -43,7 +44,7 @@ jobs:
         with:
           path: driver
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
           sparse-checkout: |
             .github/workflows
             .probe/telegram
@@ -57,9 +58,11 @@ jobs:
           [[ "$GITHUB_ACTOR" == Kapuletti27 && "$GITHUB_TRIGGERING_ACTOR" == Kapuletti27 ]]
           [[ "$GITHUB_REF" == refs/heads/verify/wayland-held-release-d967cb30-29 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $PARENT" ]]
+          [[ "$(git rev-list --parents -n 1 HEAD^)" == "$PARENT $PROBE_BASE" ]]
+          [[ "$(git diff --name-status --no-renames "$PARENT" HEAD)" == $'M\t.github/workflows/telegram-sample-wayland.yml' ]]
           [[ -z "$(git status --porcelain)" ]]
           files=(.github/workflows/telegram-sample-wayland.yml .probe/telegram/common-release.diff .probe/telegram/compare_layout.py)
-          diff -u <(printf 'M\t%s\nA\t%s\nA\t%s\n' "${files[@]}") <(git diff --no-renames --name-status "$PARENT" HEAD)
+          diff -u <(printf 'M\t%s\nA\t%s\nA\t%s\n' "${files[@]}") <(git diff --no-renames --name-status "$PROBE_BASE" HEAD)
           for name in "${files[@]}"; do
             [[ -f "$name" && ! -L "$name" && "$(git ls-tree HEAD -- "$name" | cut -f1 -d' ')" == 100644 ]]
           done
@@ -206,8 +209,8 @@ jobs:
       github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
       github.event.repository.fork == true && github.event.repository.private == false &&
       github.ref == 'refs/heads/verify/wayland-held-release-d967cb30-29' &&
-      github.run_attempt == 1 && github.event.created == true &&
-      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.run_attempt == 1 && github.event.created == false &&
+      github.event.before == '6f7344e6abb3e51e0c4334baf70edbe8e04400a0' &&
       github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -231,7 +234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: driver
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
           sparse-checkout: .probe/telegram
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -245,7 +248,8 @@ jobs:
         working-directory: core
         run: |
           set -euo pipefail
-          [[ "$(git -C ../driver rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA e0e150564ed8c1f98f9c67779343b2ab934b5552" ]]
+          [[ "$(git -C ../driver rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA 6f7344e6abb3e51e0c4334baf70edbe8e04400a0" ]]
+          [[ "$(git -C ../driver diff --name-status --no-renames HEAD^ HEAD)" == $'M\t.github/workflows/telegram-sample-wayland.yml' ]]
           [[ "$(git rev-parse HEAD)" == "$CORE_COMMIT" && -z "$(git status --porcelain)" ]]
           file=../driver/.probe/telegram/common-release.diff
           echo "237ffa574f08daeceabc0965423d8a6938694ab1cd22c595a0c66a4b9f5dd64f  $file" | sha256sum -c -
