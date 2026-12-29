@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
     puts("mapped");
     fflush(stdout);
 
-    // One newline per step, acknowledged by the GPUI trace in run.py.
+    // The controller advances one step at a time, waiting for the compositor.
     for (int i = 0; i < 6; ++i) {
         if (getchar() != '\n') return 4;
         if (i == 1 || i == 3) {
@@ -78,6 +78,7 @@ int main(int argc, char **argv) {
             zwp_virtual_keyboard_v1_key(vk, ms, 43, i == 0 || i == 4);
         }
         if (wl_display_roundtrip(display) < 0) return 4;
+        if (printf("sent %d\n", i + 1) < 0 || fflush(stdout) != 0) return 4;
     }
     getchar(); // Do not disconnect the keyboard during the quiet interval.
     zwp_virtual_keyboard_v1_destroy(vk);

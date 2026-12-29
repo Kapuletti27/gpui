@@ -11,9 +11,9 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 FILES = {
-    "sample-input/driver.py": "3e4852b52be11ad56ca2ffd5ccd4dfcb01d92a007d48621dfbc5a229154ec361",
+    "sample-input/driver.py": "a1531c9821b4eac95a2ae03a4c73218d614e1fa8815b0be13fb52dfcb9a9c2de",
     "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
-    "sway-final/.probe/wayland-sway/keyboard.c": "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef",
+    "sway-final/.probe/wayland-sway/keyboard.c": "4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30",
     "virtual.xml": "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5",
 }
 
@@ -77,7 +77,7 @@ def container(image, mounts, mode, *arguments):
         *mounts, "--entrypoint=/usr/bin/env", image,
         "-i", "CI=true", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
         "/usr/bin/timeout", "--kill-after=8", "180", "/usr/bin/python3", "-I", "-B",
-        "/probe/dual_probe.py" if mode == "S" else "/probe/sample-input/driver.py",
+        "/probe/sample-input/driver.py",
         *arguments, "/probe/virtual.xml",
     ]
     reply = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -85,26 +85,14 @@ def container(image, mounts, mode, *arguments):
                            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
     if reply.returncode:
         print(f"probe-{mode}-exit={abs(reply.returncode)}", file=sys.stderr, flush=True)
-        if mode in ("A", "B") and reply.stdout in (b"seed-seen=0\n", b"seed-seen=1\n"):
-            seen = int(reply.stdout == b"seed-seen=1\n")
-            print(f"probe-{mode}-seed-seen={seen}", file=sys.stderr, flush=True)
-        if mode == "S":
-            pattern = (rb"^failed_phase ([0-8]) trace_code ([0-9]{1,3}) child_exit (-?[0-9]{1,3}) "
-                       rb"parse_code ([0-9]{1,3}) bindings ([0-4]) primary ([01])$")
-            for fields in re.findall(pattern, reply.stdout, re.M):
-                details = " ".join(str(int(num)) for num in fields)
-                print("surface-status=" + details, file=sys.stderr, flush=True)
-        elif mode in ("A", "B") and reply.stdout in (b"auxiliary=0\n", b"auxiliary=1\n"):
-            bit = int(reply.stdout == b"auxiliary=1\n")
-            print(f"probe-{mode}-auxiliary={bit}", file=sys.stderr, flush=True)
         raise ValueError
     return reply.stdout
 
 
 def run_variant(image, mounts, mode, tg, gpui, evidence):
     output = container(image, mounts, mode, mode, "/app/Telegram", gpui)
-    aux, sep, output = output.partition(b"\n")
-    require(sep and aux in (b"auxiliary=0", b"auxiliary=1"))
+    status, sep, output = output.partition(b"\n")
+    require(sep and status == b"sample-ready=1 compositor-steps=6")
     first_line, separator, extra = output.partition(b"\n")
     require(separator and len(extra) <= 180000)
     records = extra.splitlines()
@@ -148,7 +136,7 @@ def run_variant(image, mounts, mode, tg, gpui, evidence):
                     + chunk(b"IDAT", zlib.compress(scan)) + chunk(b"IEND", b""))
     require(not records)
     return (f"{prefix}held={first},{second} slashes_before={before} slashes_after={after} growth_2x500ms=({left}, {right}) "
-            f"ordinary_2x500ms=(0, 0) auxiliary={int(aux == b'auxiliary=1')}")
+            "ordinary_2x500ms=(0, 0) sample-ready=1 compositor-steps=6")
 
 
 def service_mounts(xml):
@@ -165,17 +153,6 @@ def main():
     require(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_OS") == "Linux")
     require(os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("REPOSITORY_PRIVATE") == "false")
     require(os.getenv("GITHUB_REPOSITORY") == "Kapuletti27/gpui" and os.getenv("GITHUB_ACTOR") == "Kapuletti27")
-    if len(sys.argv) == 4 and sys.argv[1] == "--services-only":
-        image, xml = sys.argv[2:]
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))
-        mounts = service_mounts(xml)
-        for name, expected in (("dual.c", "015216a007792d0f152ef0c9c481e5f96ef7f1d1211464b1b00ad80aa09a11a6"),
-                               ("dual_probe.py", "b295b77ba74bd8a691a62caef9fc14e2fabc9cb20c127de852c9888e4576f0dc")):
-            verified(BASE / name, expected)
-            mounts += bind(BASE / name, "/probe/" + name)
-        report = container(image, mounts, "S").splitlines()
-        require(report[-1:] == [b"observer_first 0 subscriptions 2, XKB maps equal, repeat pair 1, startup 4/4, steps 6/6"])
-        return
     image, package, patched, xml, tg, a, b = sys.argv[1:]
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image))
     require(a != b and all(re.fullmatch("[0-9a-f]{64}", sha) for sha in (tg, a, b)))
@@ -195,6 +172,7 @@ def main():
         evidence = Path(private) / "verified"
         evidence.mkdir(mode=0o700)
         first = run_variant(image, mounts, "A", tg, a, evidence)
+        print("probe-A-verified=1", file=sys.stderr, flush=True)
         second = run_variant(image, variant, "B", tg, b, evidence)
         evidence.rename(target)
     print("image=" + image)

@@ -9,6 +9,7 @@ import stat
 import shutil
 import subprocess as sp
 import sys
+import tempfile
 from time import monotonic
 
 HERE = Path(__file__).resolve().parent
@@ -16,7 +17,7 @@ CLIENT = "6884dfa840d54df5a4e3afb10adeebb278990d31"
 BASE = "0632493b11fe8f18b3ade96536981f67b4f494f7"
 PIN = "b0459f8e71d4158a9f16756f32743f3c06c06c99"
 IOS = "ab2c2ee06f717e6dbec69c5429e68085cc60f389"
-BRANCH = "verify/linux-sample-6884dfa8-ab2c-29"
+BRANCH = "verify/linux-sample-signals-6884dfa8-29"
 MODULES = ("packages/Loom", "third-party/widget-sandbox", "third-party/twidget", "submodules/tlottie",
            "submodules/tg_owt", "submodules/tgcalls", "submodules/libprisma", "submodules/tinyasr", "tools/agent-harness")
 NESTED = ("third-party/mtproto-engine", "third-party/td/td")
@@ -260,17 +261,31 @@ IMAGE = "ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 CHECKS = {
     "gpui.patch": "1573bb084ba2a3ddaf0e896f849bedc4372ef192cb167b33c0b9dedd7da31b82",
-    "loom.patch": "bd44131080a4ecb888de8bf72b2ec28e34e002be39c5f439c7b2e7d5c0c9df08",
+    "loom.patch": "13cb01b198af6ba183bd64c75a967feb3e8ada4a4208f73f55a06fa5b291ec66",
     "sample.py": "659d3e6410101c5fbff40fd7c50d550666655e73f4c025d7bfa6e036580248de",
     "debug-bundle/pack.py": "61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f",
     "offline-run/Dockerfile": "98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805",
-    "offline-run/run.py": "3efcb8bb076ab490d3d6be8231afd291b5867691742efb7b4ef8f539ac822cbb",
+    "offline-run/run.py": "a1aee4d19bc139c9176fb81fd32b5b497e40dd541e7f550cf8e173da3a403129",
     "sample-export/check.py": "d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583",
-    "sample-input/driver.py": "3e4852b52be11ad56ca2ffd5ccd4dfcb01d92a007d48621dfbc5a229154ec361",
+    "sample-input/driver.py": "a1531c9821b4eac95a2ae03a4c73218d614e1fa8815b0be13fb52dfcb9a9c2de",
     "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
-    "sway-final/.probe/wayland-sway/keyboard.c": "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef"
+    "sway-final/.probe/wayland-sway/keyboard.c": "4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30"
 }
+SEED = "packages/TelegramHelpers/Sources/TelegramHelpers/OfflineAccountSeed.swift"
+SEED_GATE = br"""            #if os(Linux)
+            if ProcessInfo.processInfo.environment["TG_TEST_SEARCH_OFFLINE"] == "1",
+               let root = ProcessInfo.processInfo.environment["HOME"],
+               fixtures == root + "/fixtures",
+               CommandLine.arguments.dropFirst().elementsEqual(["--sample", fixtures, "--day",
+                   "--open", "settings.shortcuts", "--size", "900x2400"]) {
+                let pid = ProcessInfo.processInfo.processIdentifier
+                let path = URL(fileURLWithPath: root).appendingPathComponent("sample-ready")
+                try? Data("search-sample-\(pid)".utf8).write(to: path, options: .atomic)
+            }
+            #endif
+"""
 HOST = {
+    SEED: "9d2d6391cf3821e9a911a345b50735093b45ef7e",
     "tools/engine/stage.py": "91990189857a6546bbd8acaa7e352d41a34f3e6d",
     "packages/TelegramHost/build.py": "15e9f8e751ca77194d83ff36d78ff35921e2eaaf",
     "packages/TelegramHost/package.json": "da8a28578b94d39d47433912d24f5c5bfcb7d6d6",
@@ -309,7 +324,16 @@ def changes(chat, rows, window, core):
     return chat.replace(anchor, anchor + READY), listing, initial_manifest(window, core)
 
 
-def prepare(client, core, xml):
+def mark_seed(source):
+    # In an isolated sample only. Both Wayland runs use this same client.
+    heading = b'            NSLog("OfflineAccountSeed: switched to the offline account")\n'
+    require(blob(source) == HOST[SEED] and source.count(heading) == 1, "unexpected sample callback")
+    result = source.replace(heading, SEED_GATE + heading)
+    require(blob(result) == "5b1082b478c0431ee0ab89266574fb7d5abaf936", "unexpected confirmation code")
+    return result
+
+
+def prepare(client, core, xml, scratch):
     source_checks()
     modules(client)
     preflight(client)
@@ -323,8 +347,15 @@ def prepare(client, core, xml):
         require(f.resolve() == f and blob(f.read_bytes()) == expected, "source mismatch " + path)
     for repo, name in [(core, "gpui.patch"), (client / "packages/Loom", "loom.patch")]:
         git(repo, "apply", "--check", "--whitespace=error-all", str(HERE / name))
-    # Both Wayland arms use the same binary. The markers only activate for the
-    # explicit offline X11 sample arguments and the private test environment.
+    instrument(client, core, scratch)
+    # The seed completion record never goes into the packaged binary's directory.
+    # It is made inside the one-use private profile of the offline test.
+    seed = client / SEED
+    marked_seed = mark_seed(seed.read_bytes())
+    seed.write_bytes(marked_seed)
+    sp.run(["swiftc", "-frontend", "-parse", "-D", "DEBUG", str(seed)], cwd=client, check=True, timeout=60)
+    require(seed.read_bytes() == marked_seed, "seed marker changed")
+    # The two X11 screen markers still require their own arguments and environment.
     before = [(client / p).read_bytes() for p in (CHAT, ROWS, WINDOW)]
     marked, listing, patched = changes(*before, core)
     require((blob(marked), blob(listing)) == (
@@ -335,7 +366,7 @@ def prepare(client, core, xml):
         require(target.resolve() == target and target.is_file(), "unexpected path")
         target.write_bytes(data)
     announce("sample-inputs", client=CLIENT, engine=BASE, gpui=PIN, list_view=blob(listing),
-             sample_view=blob(marked), sample_manifest=blob(patched),
+             seed_view=blob(marked_seed), sample_view=blob(marked), sample_manifest=blob(patched),
              gpui_probe=sha(HERE / "gpui.patch"), loom_probe=sha(HERE / "loom.patch"))
     announce("inputs", gpui=PIN, telegram=CLIENT, engine=BASE, tested=sha(PATCH), window=sha(client / WINDOW))
 
@@ -448,7 +479,7 @@ def exercise(work, bundle, lib, xml, image, tg, a):
         command = ["/usr/bin/python3", "-I", "-B", "-X", "utf8", HERE / script, *args]
         reply = sp.run(command, cwd=work, env=env, stdin=sp.DEVNULL, capture_output=True, timeout=475)
         if reply.returncode:
-            flags = re.findall(rb"^probe-[AB]-(?:exit|seed-seen|auxiliary)=[0-9]{1,3}$", reply.stderr, re.M)
+            flags = re.findall(rb"^probe-[AB]-(?:exit|verified)=[0-9]{1,3}$", reply.stderr, re.M)
             announce("diagnostic", script=script, code=reply.returncode, markers=[s.decode() for s in flags])
             raise ValueError("inconclusive " + script)
         return reply.stdout
@@ -457,7 +488,7 @@ def exercise(work, bundle, lib, xml, image, tg, a):
     for line, mode, value in zip(result[1:], ("A", "B"), (a, b), strict=True):
         prefix = f"{mode} sample=confirmed Telegram={tg} GPUI={value} "
         row = re.fullmatch(re.escape(prefix) + r"held=(\d{1,3}),(\d{1,3}) slashes_before=(\d{1,3}) slashes_after=(\d{1,3}) growth_2x500ms=\((\d{1,3}), (\d{1,3})\) "
-                           r"ordinary_2x500ms=\(0, 0\) auxiliary=[01]", line)
+                           r"ordinary_2x500ms=\(0, 0\) sample-ready=1 compositor-steps=6", line)
         require(row is not None, "unexpected sample result")
         first, second, before, after, left, right = map(int, row.groups())
         require(first <= before and before + left + right <= after <= 255 - second
@@ -482,29 +513,51 @@ def exercise(work, bundle, lib, xml, image, tg, a):
                   f"growth={int(m['growth'])} cpu_one_core_pct={float(m['cpu_one_core_pct']):.3f}")
 
 
-def trace_patch(root, name, checksum, blobs):
+def trace_patch(root, name, checksum, blobs, scratch):
     work = HERE / name
     require(sha(work) == checksum, "diagnostic changed " + name)
     for file, pair in blobs.items():
         target = root / file
         require(target.resolve() == target and blob(target.read_bytes()) == pair[0], "wrong source " + file)
+    if scratch is not None:
+        # Test the patch on five throwaway copies before the expensive app build.
+        # Keep the real sources pristine until after the Wayland comparison.
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="trace-check-") as folder:
+            stage = Path(folder)
+            require(not any((d/".git").exists() for d in (stage, *stage.parents)), "unexpected checkout")
+            for file in blobs:
+                dst = stage / file
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((root / file).read_bytes())
+            git(stage, "apply", "--whitespace=error-all", str(work))
+            for file, pair in blobs.items():
+                data = (stage / file).read_bytes()
+                require(blob(data) == pair[1], "unexpected preview " + file)
+                src = b"#[cfg(any())]\nmod measured_source {\n" + data + b"\n}\n"
+                sp.run(["rustc", "--edition=2024", "--crate-type=lib", "--crate-name", "x11_parse",
+                        "--emit=metadata", "-o", "-", "-"], input=src, cwd=stage, check=True,
+                       stdout=sp.DEVNULL, timeout=60)
+                announce("parsed", source=file, result=pair[1])
+        return
     for phase in (["--check"], []):
         git(root, "apply", "--whitespace=error-all", *phase, str(work))
     require(git(root, "diff", "--name-only").splitlines() == sorted(blobs), "extra edits " + name)
+    git(root, "diff", "--check")
     for file, pair in blobs.items():
-        require(blob((root / file).read_bytes()) == pair[1], "unexpected edit " + file)
+        data = (root / file).read_bytes()
+        require(blob(data) == pair[1], "unexpected edit " + file)
 
 
-def instrument(client, core):
+def instrument(client, core, scratch=None):
     trace_patch(core, "gpui.patch", "1573bb084ba2a3ddaf0e896f849bedc4372ef192cb167b33c0b9dedd7da31b82", {
         "crates/gpui/src/gpui.rs": ("025702ba6619c3915f7e9d50810f9caf9ef661ce", "86edda72245965f577dda028c39a40fbb8f0a4d1"),
         "crates/gpui/src/window.rs": ("558c73a4acabf1ae899a144860c7a73f10d2d05f", "3dc0863b0f9d25ef94c6718b31215637a11dab90"),
         "crates/gpui_platform_linux/src/linux/x11/client.rs": ("2d4d23d7a024b7e35fcfc28f23014508d5c92a32", "2dc0f01cb23c76238afe466fa756d19cc8e8eba9"),
         "crates/gpui_renderer_cpu/src/renderer.rs": ("9b6319f00c826512c04719975b8a55ed8981fe31", "ec6fff44d1a293368d84eebbd2a78f4f2a8d0fa1"),
-    })
-    trace_patch(client / "packages/Loom", "loom.patch", "bd44131080a4ecb888de8bf72b2ec28e34e002be39c5f439c7b2e7d5c0c9df08", {
-        "Devkit/gpui/src/desktop/window.rs": ("e6f5015ed3fdfd5c6434ff2764b4fbe48045d14e", "b488ec27fa60139edaa7380c6c69b51a2ca5f214"),
-    })
+    }, scratch)
+    trace_patch(client / "packages/Loom", "loom.patch", "13cb01b198af6ba183bd64c75a967feb3e8ada4a4208f73f55a06fa5b291ec66", {
+        "Devkit/gpui/src/desktop/window.rs": ("e6f5015ed3fdfd5c6434ff2764b4fbe48045d14e", "d96613d111dbc06fc8a0b7f3251a83c043f5d858"),
+    }, scratch)
 
 
 def measure(app, temp, label):
@@ -526,7 +579,7 @@ def measure(app, temp, label):
 
 def build(client, core, xml, work):
     work.mkdir()
-    prepare(client, core, xml)
+    prepare(client, core, xml, work)
     require(shutil.disk_usage(client).free >= 26 * (1 << 30), "insufficient space")
     engine = work / "engine"
     monitor("stage", ["python3", "-B", "tools/engine/stage.py", engine, "--jobs", "4"], client, work, 1800)

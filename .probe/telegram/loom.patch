@@ -71,8 +71,8 @@ diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.
 @@ -545,6 +555,7 @@
  
  fn restage(window: &mut Window, cx: &mut App) {
-     let Some(shown) = SHOWN.with_borrow(Option::clone)
 +    let _sample_restage = gpui::sample_costs::begin(6);
+     let Some(shown) = SHOWN.with_borrow(Option::clone)
          .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor() && s.is_marked == stage::SHOWS_DAMAGE.get())
      else {
          return window.refresh();

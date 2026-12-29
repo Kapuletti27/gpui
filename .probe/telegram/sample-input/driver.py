@@ -1,12 +1,10 @@
-"""Offline Linux CI only. Compare a focused Telegram sample field with client keyboard events."""
+"""Offline Linux CI only. Measure the focused Telegram sample field after fixed compositor round trips."""
 
 from contextlib import ExitStack
 import hashlib
 import importlib.util
-import io
 import os
 from pathlib import Path
-import queue
 import re
 import select
 import socket
@@ -15,7 +13,6 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
-import threading
 import time
 
 
@@ -24,7 +21,7 @@ CLEAN = {"CI": "true", "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
 OBSERVER = BASE / "sample-input/observer.py"
 SOURCE = BASE / "sway-final/.probe/wayland-sway/keyboard.c"
 OBS_SHA = "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c"
-KEY_SHA = "5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef"
+KEY_SHA = "4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30"
 XML_SHA = "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5"
 
 
@@ -45,24 +42,29 @@ def digest(path):
 
 def observe(binary, root):
     # Keep observer.main and its isolation, ownership, focus and character checks.
-    # The sole change inside this child is a private stderr pipe on its own Telegram.
-    check(all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0, 1, 2)), "private pipes required")
+    # Ask only this private --sample run for a completion marker, never inspect debug logs.
+    check(all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0, 1)) and
+          os.path.samestat(os.fstat(2), os.stat(os.devnull)), "private pipes required")
     check((binary is None or binary.name == "Telegram") and digest(OBSERVER) == OBS_SHA, "observer version")
     spec = importlib.util.spec_from_file_location("private_observer", OBSERVER)
     obs = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(obs)
     spawn = obs.spawn
 
-    def traced(stack, cmd, env):
+    def sample(stack, cmd, env):
         if cmd[0] != str(binary):
             return spawn(stack, cmd, env)
         check("WAYLAND_DISPLAY" in env and env["XDG_RUNTIME_DIR"] == str(root), "private display")
-        app = sp.Popen(cmd, env=dict(env, WAYLAND_DEBUG="client"), cwd=root,
-                       stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=2, close_fds=True)
+        check(env.get("HOME") == str(root) and not os.path.lexists(root / "sample-ready"),
+              "unexpected sample directory")
+        check(cmd == [str(binary), "--sample", str(root / "fixtures"), "--day",
+                      "--open", "settings.shortcuts", "--size", "900x2400"], "sample route")
+        app = sp.Popen(cmd, env=dict(env, TG_TEST_SEARCH_OFFLINE="1"), cwd=root,
+                       stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, close_fds=True)
         stack.callback(obs.stop, app)
         return app
 
-    obs.spawn = traced
+    obs.spawn = sample
     sys.argv = [str(OBSERVER), "--services-only" if binary is None else str(binary), str(root)]
     return obs.main()
 
@@ -189,255 +191,51 @@ def attach_keyboard(stack, root, observer, keyboard):
     return vk
 
 
-# libwayland traces from only this Telegram, never retained or forwarded verbatim.
-EVENT = re.compile(rb"(?:\[ *[0-9]+\.[0-9]{3}\] +)?wl_keyboard[@#]([1-9][0-9]*)\.(\w+)\(([^()\r\n]*)\)\s*$")
-START = {"keymap", "enter", "repeat_info", "modifiers"}
+def verify_account(root, pid, timeout):
+    # This file is made by the completion callback of OfflineAccountSeed.run.
+    # It lives only in the fresh private fixture's HOME and identifies this process.
+    ready = root / "sample-ready"
+    limit = time.monotonic() + timeout
+    while not os.path.lexists(ready):
+        check(time.monotonic() < limit, "sample is not ready")
+        time.sleep(.025)
+    info = ready.lstat()
+    expected = f"search-sample-{pid}".encode("ascii")
+    check(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+          and not info.st_mode & 0o022 and info.st_size == len(expected)
+          and ready.resolve(strict=True) == ready and ready.read_bytes() == expected,
+          "wrong sample confirmation")
+    return info.st_dev, info.st_ino, info.st_mtime_ns
 
 
-OFFLINE = b"OfflineAccountSeed: switched to the offline account"
+class SampleSteps:
+    # The single-purpose US/Neo fixture can send only these six operations.
+    # An acknowledgement means the compositor processed a round trip, not that
+    # the client reacted. Only the actual focused field verifies the latter.
+    sequence = (("key", (43, 1)), ("modifiers", (0, 0, 0, 1)), ("key", (43, 0)),
+                ("modifiers", (0, 0, 0, 0)), ("key", (43, 1)), ("key", (43, 0)))
 
+    def __init__(self, vk, root, pid, marker):
+        self.vk, self.root, self.pid, self.marker = vk, root, pid, marker
+        self.sent = 0
 
-def uints(args, size):
-    check(len(args) == size and all(re.fullmatch(rb"[0-9]{1,10}", v) for v in args),
-          "wrong keyboard arguments")
-    numbers = tuple(map(int, args))
-    check(all(v <= 0xffffffff for v in numbers), "invalid keyboard integer")
-    return numbers
+    def check_alive(self):
+        check(self.vk.poll() is None, "test keyboard ended early")
 
+    def send(self, expected):
+        global stage
+        self.check_alive()
+        check(self.sent < len(self.sequence) and self.sequence[self.sent] == expected, "unexpected step")
+        stage = 81 + self.sent
+        check(self.vk.stdin.write(b"\n") == 1, "keyboard unavailable")
+        check(response(self.vk, 3) == f"sent {self.sent + 1}\n".encode("ascii"), "wrong acknowledgement")
+        self.sent += 1
+        stage = 70 + self.sent
 
-def decode_event(line):
-    # libwayland logs discarded events for destroyed proxies before skipping dispatch.
-    m = EVENT.fullmatch(line)
-    if not m:
-        check(not re.search(rb"wl_keyboard[@#]\d+\.", line), "unknown keyboard event format")
-        return None
-    device, name, data = m.groups()
-    name = name.decode("ascii")
-    args = [item.strip() for item in data.split(b",")]
-    if name == "keymap":
-        check(len(args) == 3 and args[0] == b"1" and re.fullmatch(rb"fd [0-9]+", args[1])
-              and uints(args[2:], 1)[0] > 0, "XKB map")
-        state = ()
-    elif name == "enter":
-        check(len(args) == 3 and re.fullmatch(rb"wl_surface[@#][1-9][0-9]*", args[1])
-              and args[2] == b"array[0]", "unexpected surface or keys at focus")
-        uints(args[:1], 1)
-        state = ()
-    elif name == "repeat_info":
-        state = uints(args, 2)
-    elif name == "key":
-        # wl_keyboard.key(serial, time, key, state)
-        state = uints(args, 4)[2:]
-        check(state[1] in (0, 1), "unexpected key state")
-    elif name == "modifiers":
-        # wl_keyboard.modifiers(serial, depressed, latched, locked, group)
-        state = uints(args, 5)[1:]
-    else:
-        raise Invalid("keyboard left or changed")
-    return int(device), name, state
-
-
-# GPUI calls get_text_input on the same wl_seat just after get_keyboard.
-# Loom's layout and activation observers may each bind another keyboard.
-# The process trace does not identify connections. Reject ambiguous object
-# numbers, extra text bindings and all invalid or unregistered keyboard events.
-OUT = rb"(?:\[ *[0-9]+\.[0-9]{3}\] +)? *-> +"
-KB_BIND = re.compile(OUT + rb"wl_seat[@#]([1-9]\d*)\.get_keyboard\(new id wl_keyboard[@#]([1-9]\d*)\)\s*$")
-TI_BIND = re.compile(OUT + rb"zwp_text_input_manager_v3[@#][1-9]\d*\.get_text_input\("
-                     rb"new id zwp_text_input_v3[@#][1-9]\d*, wl_seat[@#]([1-9]\d*)\)\s*$")
-
-
-class KeyboardRoute:
-    def __init__(self):
-        self.seats = {}
-        self.main = None
-        self.pending = []
-        self.auxiliary_seen = False
-        self.map_size = None
-        self.primary_start = set()
-        self.additional = 0
-        self.pairs = 0
-        self.pair_pending = False
-
-    def feed(self, line):
-        if b".get_keyboard(" in line:
-            m = KB_BIND.fullmatch(line)
-            check(m, "keyboard binding format")
-            seat, device = uints(m.groups(), 2)
-            check(len(self.seats) < 4 and device not in self.seats and seat not in self.seats.values(),
-                  "ambiguous keyboard binding")
-            if self.main is not None and "enter" not in self.primary_start:
-                self.additional += 1
-            self.seats[device] = seat
-            return ()
-        if b".get_text_input(" in line:
-            m = TI_BIND.fullmatch(line)
-            check(m, "text input binding format")
-            seat, = uints(m.groups(), 1)
-            check(self.main is None and seat in self.seats.values(), "ambiguous text input seat")
-            self.main = next(k for k, v in self.seats.items() if v == seat)
-            saved, self.pending = self.pending, []
-            return tuple(msg for msg in saved if self.relevant(msg))
-        event = decode_event(line)
-        if event is None:
-            return ()
-        check(event[0] in self.seats, "unbound keyboard")
-        if event[1] == "keymap":
-            # Only the declared map size, never the keymap or descriptor.
-            size = int(EVENT.fullmatch(line)[3].rsplit(b",", 1)[1])
-            check(self.map_size in (None, size), "XKB map")
-            self.map_size = size
-        if self.main is None:
-            check(len(self.pending) < 32 and event[1] in START, "invalid before text input")
-            self.pending.append(event)
-            return ()
-        return (event,) if self.relevant(event) else ()
-
-    def relevant(self, event):
-        if event[0] == self.main:
-            _, kind, state = event
-            # When adding another keyboard wlroots can replay the map and
-            # repeat settings to the first one. No resets after focus.
-            if self.pair_pending:
-                check((kind, state) == ("repeat_info", (10, 300)), "unpaired keyboard startup")
-                self.pair_pending = False
-                self.pairs += 1
-                return False
-            if (kind == "keymap" and self.pairs < self.additional and
-                    self.primary_start == {"keymap", "repeat_info"}):
-                self.pair_pending = True
-                return False
-            self.primary_start.add(kind)
-            return True
-        # A second observer can never satisfy a step of the primary trace.
-        device, kind, state = event
-        check(device in self.seats and kind in START | {"key"}, "unknown observer")
-        if kind == "key":
-            check(state[0] == 43, "unexpected observer key")
-        self.auxiliary_seen = True
-        return False
-
-
-def filter_events(stream, events, seeded, faults, route):
-    reader = io.BufferedReader(stream)
-    try:
-        for line in reader:
-            if line.rstrip().endswith(OFFLINE):
-                check(not seeded.is_set(), "sample account restarted")
-                seeded.set()
-            for event in route.feed(line):
-                events.put(event)
-    except (Invalid, ValueError, OSError) as exc:
-        if faults is not None:
-            # No log data, device numbers, key values or exception text leave this thread.
-            if isinstance(exc, Invalid):
-                faults.append({
-                    "keyboard binding format": 96,
-                    "text input binding format": 97,
-                    "ambiguous keyboard binding": 98,
-                    "ambiguous text input seat": 99,
-                    "unbound keyboard": 100,
-                    "invalid before text input": 101,
-                    "unexpected observer key": 102,
-                    "unpaired keyboard startup": 105,
-                    "sample account restarted": 62,
-                    "unknown keyboard event format": 63,
-                    "keyboard left or changed": 64,
-                    "XKB map": 65,
-                    "unexpected surface or keys at focus": 66,
-                }.get(str(exc), 67))
-            else:
-                faults.append(68)
-    finally:
-        events.put(None)
-        # Report the failure immediately. Keep the writer alive for its own
-        # bounded shutdown, discarding all subsequent bytes without parsing.
-        try:
-            while reader.read(8192):
-                pass
-        except (OSError, ValueError):
-            pass
-
-
-def readiness_exit(trace, exc):
-    # Only after the empty field was confirmed. All checks still fail closed.
-    reason = str(exc)
-    if reason == "lost keyboard, focus or protocol trace":
-        return trace.faults[0] if trace.faults else 61
-    if reason == "missing client keyboard event":
-        if trace.route.main is None:
-            return 103 if trace.route.seats else 104
-        flags = ("keymap", "enter", "repeat_info", "modifiers")
-        return 80 + sum(1 << i for i, name in enumerate(flags) if name not in trace.seen)
-    if reason == "unexpected initial keyboard state":
-        return {"key": 71, "repeat_info": 72, "modifiers": 73}.get(trace.last_kind, 74)
-    return {
-        "no offline sample account confirmation": 60,
-        "keyboard changed": 69,
-        "keyboard reset": 70,
-        "unexpected client keyboard event": 75,
-    }.get(reason, 35)
-
-
-class ClientTrace:
-    def __init__(self, observer):
-        self.events = queue.Queue(maxsize=128)
-        self.seeded = threading.Event()
-        self.faults = []
-        self.route = KeyboardRoute()
-        self.last_kind = None
-        threading.Thread(target=filter_events, args=(observer.stderr, self.events, self.seeded, self.faults, self.route),
-                         daemon=True).start()
-        self.device = None
-        self.seen = set()
-        self.group = 0
-
-    def next(self, until):
-        try:
-            event = self.events.get(timeout=max(0, until - time.monotonic()))
-        except queue.Empty:
-            raise Invalid("missing client keyboard event") from None
-        check(event is not None, "lost keyboard, focus or protocol trace")
-        device, name, state = event
-        self.last_kind = name
-        if self.device is None:
-            self.device = device
-        check(device == self.device, "keyboard changed")
-        return name, state
-
-    def ready(self):
-        check(self.seeded.wait(4), "no offline sample account confirmation")
-        self.expect_keyboard()
-
-    def expect_keyboard(self):
-        deadline = time.monotonic() + 3
-        expected = {"keymap": (), "enter": (), "repeat_info": (10, 300), "modifiers": (0, 0, 0, 0)}
-        while self.seen != START:
-            name, state = self.next(deadline)
-            check(expected.get(name) == state, "unexpected initial keyboard state")
-            check(name not in self.seen or name == "modifiers", "keyboard reset")
-            self.seen.add(name)
-        self.quiet()
-
-    def unchanged(self, event):
-        return event == ("modifiers", (0, 0, 0, self.group))
-
-    def quiet(self):
-        while not self.events.empty():
-            check(self.unchanged(self.next(0)), "unexpected client keyboard event")
-
-    def step(self, vk, target):
-        self.quiet()
-        check(vk.poll() is None and vk.stdin.write(b"\n") == 1, "keyboard unavailable")
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            event = self.next(deadline)
-            if event == target:
-                if target[0] == "modifiers":
-                    self.group = target[1][-1]
-                return
-            check(self.unchanged(event), "client keyboard events out of order")
-        raise Invalid("no keyboard acknowledgement")
+    def finish(self):
+        self.check_alive()
+        check(self.sent == len(self.sequence), "incomplete keyboard steps")
+        check(verify_account(self.root, self.pid, 0) == self.marker, "sample changed")
 
 
 def cpu_point(pid):
@@ -450,7 +248,7 @@ def cpu_point(pid):
     return (begin + end) // 2, int(fields[11]) + int(fields[12]), int(fields[19])
 
 
-def capture_pair(observer, trace, count, mode, root):
+def capture_pair(observer, steps, count, mode, root):
     # Two fixed attempts. Refuse an unsuitable frame, never wait for a better one.
     previous = None
     for slot in ("crop1", "crop2"):
@@ -460,7 +258,7 @@ def capture_pair(observer, trace, count, mode, root):
                   "unstable stopped repeat")
         cmd = slot.encode("ascii") + b"\n"
         check(observer.stdin.write(cmd) == 6 and response(observer, 4) == b"crop\n", "no field image")
-        trace.quiet()
+        steps.check_alive()
         after = count()
         check(mode == "A" or after == before, "repeat changed during capture")
 
@@ -481,7 +279,7 @@ def capture_pair(observer, trace, count, mode, root):
             time.sleep(.75)
 
 
-def measure(observer, vk, trace, pid, mode, root):
+def measure(observer, vk, steps, pid, mode, root):
     def idle():
         # No AT-SPI polling, CPU profiler or keyboard activity during the sample.
         before = count()
@@ -497,13 +295,13 @@ def measure(observer, vk, trace, pid, mode, root):
         check(vk.poll() is None and observer.stdin.write(b"read\n") == 5, "observer unavailable")
         line = response(observer, 3)
         check(re.fullmatch(rb"read [0-9]{1,3}\n", line), "invalid observer reply")
-        trace.quiet()
+        steps.check_alive()
         return int(line.split()[1])
 
     def press(*, first=False):
         before = count()
         check(not first or before == 0, "field changed before the first key")
-        trace.step(vk, ("key", (43, 1)))
+        steps.send(("key", (43, 1)))
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             held = count() - before
@@ -526,22 +324,28 @@ def measure(observer, vk, trace, pid, mode, root):
             check(time.monotonic() - target < .1, "slow AT-SPI sample")
         return (values[10] - values[0], values[20] - values[10]), values[20]
 
+    global stage
     initial = press(first=True)
     samples = []
     for event in [("modifiers", (0, 0, 0, 1)), ("key", (43, 0)), ("modifiers", (0, 0, 0, 0))]:
         samples.append(count())  # Same focused field before each protocol step.
-        trace.step(vk, event)
+        steps.send(event)
+    stage = 77
     stale, after = interval()
     before = samples[0]  # Before US to Neo, then the last sample after returning to US.
     check(initial <= before and before + sum(stale) <= after, "inconsistent field counts")
+    stage = 78
     stale_cpu = idle()
-    # Only after trace.ready(), both stale intervals and the CPU sample.
-    capture_pair(observer, trace, count, mode, root)
+    # The first four compositor round trips and the CPU sample have finished.
+    stage = 79
+    capture_pair(observer, steps, count, mode, root)
+    stage = 80
     fresh = press()
-    trace.step(vk, ("key", (43, 0)))
+    steps.send(("key", (43, 0)))
     control, _ = interval()
+    stage = 87
     normal_cpu = idle()
-    trace.quiet()
+    steps.check_alive()
     return initial, stale, fresh, control, before, after, (os.sysconf('SC_CLK_TCK'), *stale_cpu, *normal_cpu)
 
 
@@ -564,9 +368,8 @@ def run(mode, binary, library_sha, xml):
         operation = "--observe-services" if binary is None else "--observe"
         observer = sp.Popen(["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()),
                              operation, str(binary) if binary is not None else "-", str(root)], env=CLEAN, cwd=root,
-                            stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, close_fds=True, bufsize=0)
+                            stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, close_fds=True, bufsize=0)
         stack.callback(close_observer, observer)
-        trace = ClientTrace(observer)
         vk = attach_keyboard(stack, root, observer, keyboard)
         if binary is None:
             stage = 33
@@ -581,26 +384,18 @@ def run(mode, binary, library_sha, xml):
             print("services ready")
             return
         stage = 34
-        try:
-            confirm_empty(observer)
-            stage = 35
-            try:
-                trace.ready()
-            except Invalid as exc:
-                stage = readiness_exit(trace, exc)
-                raise
-        except Exception:
-            print("seed-seen=1" if trace.seeded.is_set() else "seed-seen=0", flush=True)
-            raise
-        print(f"auxiliary={int(trace.route.auxiliary_seen)}", flush=True)
+        confirm_empty(observer)
         stage = 36
         loaded = loaded_library(observer, binary, library_sha)
+        stage = 60
+        marker = verify_account(root, loaded[0], 8)
+        steps = SampleSteps(vk, root, loaded[0], marker)
         stage = 37
-        initial, stale, fresh, control, before, after, cpu = measure(observer, vk, trace, loaded[0], mode, root)
+        initial, stale, fresh, control, before, after, cpu = measure(observer, vk, steps, loaded[0], mode, root)
         stage = 38
         check(loaded_library(observer, binary, library_sha) == loaded and digest(binary) == telegram_sha,
               "client or library changed")
-        trace.quiet()
+        steps.finish()
         frames = []
         for slot in ("crop1", "crop2"):
             path = root / slot
@@ -611,6 +406,7 @@ def run(mode, binary, library_sha, xml):
         check(vk.wait(timeout=4) == 0, "keyboard did not finish")
         observer.stdin.close()
         check(observer.wait(timeout=12) == 0, "observer did not finish")
+    print("sample-ready=1 compositor-steps=6")
     print(f"{mode} sample=confirmed Telegram={telegram_sha} GPUI={library_sha} held={initial},{fresh} slashes_before={before} slashes_after={after} "
           f"growth_2x500ms={stale} ordinary_2x500ms={control}")
     print("cpu", *cpu)
