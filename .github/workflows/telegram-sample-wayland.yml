@@ -1,69 +1,194 @@
-name: Telegram sample input with GPUI under private Sway
+name: Check a held key after a Wayland layout switch in Telegram on Linux
+
 'on':
   push:
-    branches: ['verify/wayland-telegram-map-f0af7eb9-29']
+    branches: ['verify/wayland-held-release-d967cb30-29']
 
 permissions:
   contents: read
 
 concurrency:
-  group: telegram-sample-wayland-map-f0af7eb9-29
+  group: layout-d967cb30-29
   cancel-in-progress: false
 
 jobs:
-  sample:
+  application:
     if: >-
       github.repository == 'Kapuletti27/gpui' &&
       github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
-      github.event.repository.private == false && github.event.repository.fork == true &&
-      github.event.deleted == false && github.event.created == true &&
-      github.run_attempt == 1 && github.event.forced == false &&
+      github.event.repository.fork == true && github.event.repository.private == false &&
+      github.ref == 'refs/heads/verify/wayland-held-release-d967cb30-29' &&
+      github.run_attempt == 1 && github.event.created == true &&
       github.event.before == '0000000000000000000000000000000000000000' &&
-      github.event.after == github.sha
+      github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 355
     env:
       REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+      PARENT: e0e150564ed8c1f98f9c67779343b2ab934b5552
+      PROTOCOL: 4b9cc29664f178cf380ccfe7f98405d38dffda3c
+      BASE: 634dcf17663bde9374bef203a6ad44b768241d48
+      CLIENT: d967cb3006b0dec0180770b0358b1970e74dbaba
+      IOS: 21b24371dfa974b65acda91691c2acdcbd637d48
+      PLUTIL: 8ddfb630bbb581f71fba5960a821dbbd9215a70e
+      CORE: b0459f8e71d4158a9f16756f32743f3c06c06c99
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_NO_REPLACE_OBJECTS: '1'
+      CARGO_NET_RETRY: '4'
+      CARGO_INCREMENTAL: '0'
+      PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - name: Read the reviewed diagnostic commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          path: driver
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: .probe/telegram
+          sparse-checkout: |
+            .github/workflows
+            .probe/telegram
 
-      - name: Verify diagnostic scripts and prepare Ubuntu
+      - name: Verify the isolated branch, its three changes and their checksums
+        working-directory: driver
         shell: bash
-        timeout-minutes: 20
         run: |
           set -euo pipefail
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == f0af7eb989a80ab374d03baae210cb4e0867921b ]]
-          sha256sum --strict -c - <<'SHA256SUMS'
-          e62113bead4da768a364db1179ef9fe7d676ade82ee59c4322182f52c9a0a4a3  .probe/telegram/app-pair/build.py
-          264973c9c7a4ad56d83588ba656b1913a91f0e86f21a4c45d4b748f4df992cab  .probe/telegram/app-pin/physical-release-test.patch
-          03d3a6cb7231dc3d8938393f52c886d5a3350a6060fe60866f19a84eec562b4d  .probe/telegram/app-pin/wayland-repeat-b0459f8e.patch
-          5f8e04584135e910656f5be3d94389059f43ec547c5c67e96442796181aaa27c  .probe/telegram/current-build/bootstrap.py
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 && "$RUNNER_OS" == Linux ]]
+          [[ "$GITHUB_ACTOR" == Kapuletti27 && "$GITHUB_TRIGGERING_ACTOR" == Kapuletti27 ]]
+          [[ "$GITHUB_REF" == refs/heads/verify/wayland-held-release-d967cb30-29 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $PARENT" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          files=(.github/workflows/telegram-sample-wayland.yml .probe/telegram/common-release.diff .probe/telegram/compare_layout.py)
+          diff -u <(printf 'M\t%s\nA\t%s\nA\t%s\n' "${files[@]}") <(git diff --no-renames --name-status "$PARENT" HEAD)
+          for name in "${files[@]}"; do
+            [[ -f "$name" && ! -L "$name" && "$(git ls-tree HEAD -- "$name" | cut -f1 -d' ')" == 100644 ]]
+          done
+          sha256sum --check --strict <<'SUMS'
+          237ffa574f08daeceabc0965423d8a6938694ab1cd22c595a0c66a4b9f5dd64f  .probe/telegram/common-release.diff
+          643dc72cc8c10ad5354127001688f0ae2a10e764362ebb491ee356eb6899a0e1  .probe/telegram/compare_layout.py
           61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f  .probe/telegram/debug-bundle/pack.py
-          015216a007792d0f152ef0c9c481e5f96ef7f1d1211464b1b00ad80aa09a11a6  .probe/telegram/dual.c
-          b295b77ba74bd8a691a62caef9fc14e2fabc9cb20c127de852c9888e4576f0dc  .probe/telegram/dual_probe.py
-          f7fe6c58134897159a5919fbb3a3ebe9270f4eaf63050adffeefc746d82da301  .probe/telegram/flow/run.py
-          31f7b536f24cdefed387daf87800770401a555b8f08847e0643f4fe164ea42cf  .probe/telegram/native_release.py
           98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805  .probe/telegram/offline-run/Dockerfile
           3efcb8bb076ab490d3d6be8231afd291b5867691742efb7b4ef8f539ac822cbb  .probe/telegram/offline-run/run.py
           d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583  .probe/telegram/sample-export/check.py
           3e4852b52be11ad56ca2ffd5ccd4dfcb01d92a007d48621dfbc5a229154ec361  .probe/telegram/sample-input/driver.py
           81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c  .probe/telegram/sample-input/observer.py
           5a7c7f5adbe17f6cdcc04f42a115130cb2e60b2a9cffd61566f8f9f114a448ef  .probe/telegram/sway-final/.probe/wayland-sway/keyboard.c
-          ed0c4576d918c2049ceca299bb66874c0dbe8e7c920f3f61c3269d39b9eb4aa7  .probe/telegram/ubuntu-runner/guard.py
-          c996d255dcad735df27e6d521984432f3b08a60e03128fc5dac942858d84d28e  .probe/telegram/ubuntu-runner/prepare.sh
-          SHA256SUMS
-          bash .probe/telegram/ubuntu-runner/prepare.sh
+          SUMS
+          python3 -I -B -c 'import runpy; runpy.run_path(".probe/telegram/compare_layout.py")["source_checks"]()'
+          swift --version
+          cargo --version
+          docker --version
+          df -h .
 
-      - name: Check two keyboard subscriptions before building Telegram and comparing offline
+      - name: Read the public client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.CLIENT }}
+          path: client
+          persist-credentials: false
+
+      - name: Read the GPUI revision used in the client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/gpui
+          ref: ${{ env.CORE }}
+          path: core
+          persist-credentials: false
+
+      - name: Read open-source plutil
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: swiftlang/swift-corelibs-foundation
+          ref: ${{ env.PLUTIL }}
+          path: foundation
+          sparse-checkout: Sources/plutil
+          persist-credentials: false
+
+      - name: Read the pinned virtual keyboard protocol used by the test compositor
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: atx/wtype
+          ref: ${{ env.PROTOCOL }}
+          path: protocol
+          sparse-checkout: protocol
+          persist-credentials: false
+
+      - name: Check public versions and property-list conversion
         shell: bash
         run: |
           set -euo pipefail
-          exec /usr/bin/python3 -I -B -X utf8 .probe/telegram/ubuntu-runner/guard.py \
-            /usr/bin/python3 -I -B -X utf8 .probe/telegram/flow/run.py
+          [[ "$(git -C client rev-parse HEAD)" == "$CLIENT" && -z "$(git -C client status --porcelain)" ]]
+          [[ "$(git -C foundation rev-parse HEAD)" == "$PLUTIL" ]]
+          [[ "$(git -C client hash-object .gitmodules)" == 11a6c352ec4c6871e303256978ac070726decedb ]]
+          [[ "$(git -C client hash-object packages/TelegramHost/build.py)" == 444f625b61c207ead62c2fa20bb80dc59d59ab91 ]]
+          [[ "$(git -C client hash-object tools/engine/stage.py)" == 249d94786d3de609946a64ddc920c0334fcc837b ]]
+          [[ "$(git -C protocol rev-parse HEAD)" == "$PROTOCOL" ]]
+          echo '7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5  protocol/protocol/virtual-keyboard-unstable-v1.xml' | sha256sum -c -
+          work="$RUNNER_TEMP/frames-plutil"
+          mkdir "$work"
+          python3 -I -B -c 'import plistlib,sys; open(sys.argv[1],"xb").write(plistlib.dumps({"sample":3576}))' "$work/in.plist"
+          if ! command -v plutil >/dev/null || ! plutil -convert binary1 -o "$work/system.plist" "$work/in.plist"; then
+            swiftc -module-name plutil foundation/Sources/plutil/*.swift -o "$work/plutil"
+            export PATH="$work:$PATH"
+            echo "$work" >> "$GITHUB_PATH"
+          fi
+          plutil -convert binary1 -o "$work/out.plist" "$work/in.plist"
+          python3 -I -B -c 'import plistlib,sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if b.startswith(b"bplist00") and plistlib.loads(b)=={"sample":3576} else 1)' "$work/out.plist"
+
+      - name: Install Ubuntu build tools and packaging dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -qq -y --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config gcc \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev \
+            libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev \
+            patch ffmpeg procps libseccomp2 binutils g++ libc-bin libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev
+          pkg-config --exists --print-errors 'webkit2gtk-4.1 >= 2.40'
+          for exe in patch docker strip readelf objcopy pkg-config; do command -v "$exe"; done
+
+      - name: Check out the pinned public dependencies
+        working-directory: client
+        shell: bash
+        env:
+          GIT_ALLOW_PROTOCOL: https
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: 'url.https://github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: 'git@github.com:'
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 --jobs 4 -- packages/Loom tools/agent-harness third-party/widget-sandbox third-party/twidget \
+            submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr
+          [[ "$(git rev-parse HEAD:packages/Loom)" == 634dcf17663bde9374bef203a6ad44b768241d48 ]]
+          [[ "$(git -C packages/Loom rev-parse HEAD)" == "$(git rev-parse HEAD:packages/Loom)" ]]
+          ios=submodules/telegram-ios
+          git clone --quiet --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git "$ios"
+          git -C "$ios" checkout --quiet --detach "$IOS"
+          [[ "$(git -C "$ios" hash-object .gitmodules)" == c9bdf0515d3aed74485626e5909d34a6356066ff ]]
+          git -C "$ios" submodule update --init --jobs 2 -- third-party/mtproto-engine third-party/td/td
+          git -C "$ios" rev-parse --verify '52a7bbfe55^'
+          for file in packages/Loom/Devkit/{gpui,webkit}/Cargo.toml third-party/{widget-sandbox,twidget}/Package.swift \
+            submodules/{tlottie,tinyasr}/Cargo.toml submodules/libprisma/libprisma/grammars.dat \
+            submodules/tg_owt/CMakeLists.txt "$ios"/third-party/td/td/CMakeLists.txt \
+            "$ios"/third-party/mtproto-engine/{Cargo.toml,rust-toolchain.toml}; do
+            test -s "$file"
+          done
+          test -d submodules/tgcalls/tgcalls
+          test -s rust/window/Cargo.toml
+          df -h .
+
+      - name: Build Telegram once and compare the two libraries in private offline Sway sessions
+        shell: bash
+        env:
+          GIT_ALLOW_PROTOCOL: https
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: 'url.https://github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: 'git@github.com:'
+        run: |
+          set -euo pipefail
+          python3 -I -B -X utf8 -u driver/.probe/telegram/compare_layout.py
 
       - name: Keep only two verified sample field crops
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -74,3 +199,60 @@ jobs:
           path: |
             ${{ runner.temp }}/tg3576-verified/A.png
             ${{ runner.temp }}/tg3576-verified/B.png
+
+  compatibility:
+    if: >-
+      github.repository == 'Kapuletti27/gpui' &&
+      github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
+      github.event.repository.fork == true && github.event.repository.private == false &&
+      github.ref == 'refs/heads/verify/wayland-held-release-d967cb30-29' &&
+      github.run_attempt == 1 && github.event.created == true &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: TelegramMessenger/gpui
+            commit: a2a1265bdfe621b0d8f9237d9b956432e1821384
+            after: 052ca48c13a4acb010877970ada4b653895047e0
+          - repo: zed-industries/gpui
+            commit: ac8af13dfaf2ffe5469b7954f1b90513f4565a0c
+            after: f818f95c27eb3792c84e9e1ca08d3ff6044d0ce9
+    env:
+      CORE_COMMIT: ${{ matrix.commit }}
+      EXPECTED: ${{ matrix.after }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: driver
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: .probe/telegram
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: core
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+      - name: Apply the same diff and test key repeat with the Wayland backend
+        shell: bash
+        working-directory: core
+        run: |
+          set -euo pipefail
+          [[ "$(git -C ../driver rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA e0e150564ed8c1f98f9c67779343b2ab934b5552" ]]
+          [[ "$(git rev-parse HEAD)" == "$CORE_COMMIT" && -z "$(git status --porcelain)" ]]
+          file=../driver/.probe/telegram/common-release.diff
+          echo "237ffa574f08daeceabc0965423d8a6938694ab1cd22c595a0c66a4b9f5dd64f  $file" | sha256sum -c -
+          git apply --index --whitespace=error-all "$file"
+          git diff --cached --check
+          [[ "$(git hash-object crates/gpui_platform_linux/src/linux/wayland/client.rs)" == "$EXPECTED" ]]
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -qq -y --no-install-recommends build-essential libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+          cargo test --locked -j 4 -p gpui_platform_linux --no-default-features --features wayland --lib -- repeat | tee "$RUNNER_TEMP/repeat.log"
+          grep -F 'a_modifier_release_stops_only_its_own_repeat ... ok' "$RUNNER_TEMP/repeat.log"
