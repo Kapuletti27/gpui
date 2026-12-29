@@ -2,7 +2,8 @@ name: Check overlapping GPUI redraws in the full offline Linux client
 
 'on':
   push:
-    branches: [verify/telegram-crossing-31e48086-b0459f8e]
+    branches: ['verify/telegram-crossing-31e48086-b0459f8e']
+    paths: ['.github/workflows/telegram-crossing.yml']
 
 permissions:
   contents: read
@@ -17,14 +18,14 @@ jobs:
       github.repository == 'Kapuletti27/gpui' &&
       github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
       github.event.repository.fork == true && github.event.repository.private == false &&
-      github.event.repository.visibility == 'public' &&
       github.ref == 'refs/heads/verify/telegram-crossing-31e48086-b0459f8e' &&
-      github.run_attempt == 1 && github.event.created == true &&
-      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.run_attempt == 1 && github.event.created == false &&
+      github.event.before == 'a2c1a363401cd32b55cb6e478a822ab272950c45' &&
       github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
+      SEED: a2c1a363401cd32b55cb6e478a822ab272950c45
       BASE: 32c35f9e6c18bb722b05553cb106724d9c4ac6f8
       CLIENT: 31e48086296843b340265eb91b19cf321f054275
       IOS: 21b24371dfa974b65acda91691c2acdcbd637d48
@@ -36,17 +37,39 @@ jobs:
       CARGO_INCREMENTAL: '0'
       PYTHONUTF8: '1'
     steps:
+      - name: Skip this build if the branch creation has already triggered a run
+        id: earlier
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import json, os, urllib.request
+          seed = os.environ["SEED"]
+          url = "https://api.github.com/repos/Kapuletti27/gpui/actions/runs?head_sha=" + seed
+          req = urllib.request.Request(url, headers={"User-Agent":"GPUI-check-existing-build"})
+          with urllib.request.urlopen(req, timeout=25) as response:
+              result = json.load(response)
+          n = result["total_count"]
+          if type(n) is not int or n < 0 or (n == 0 and result["workflow_runs"]):
+              raise ValueError("unexpected run inventory")
+          print("Existing runs for branch creation:", n)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("needed=" + ("yes" if n == 0 else "no"), file=out)
+          PY
+
       - name: Read the reviewed diagnostic commit
+        if: steps.earlier.outputs.needed == 'yes'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: driver
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
           sparse-checkout: |
             .github/workflows
             .probe/telegram-crossing
 
       - name: Verify the only additions and their contents
+        if: steps.earlier.outputs.needed == 'yes'
         working-directory: driver
         shell: bash
         run: |
@@ -54,7 +77,9 @@ jobs:
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 && "$RUNNER_OS" == Linux ]]
           [[ "$GITHUB_ACTOR" == Kapuletti27 && "$GITHUB_TRIGGERING_ACTOR" == Kapuletti27 ]]
           [[ "$GITHUB_REF" == refs/heads/verify/telegram-crossing-31e48086-b0459f8e && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $BASE" ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $SEED" ]]
+          [[ "$(git rev-list --parents -n 1 "$SEED")" == "$SEED $BASE" ]]
+          [[ "$(git diff --name-only "$SEED" HEAD)" == '.github/workflows/telegram-crossing.yml' ]]
           [[ -z "$(git status --porcelain)" ]]
           files=(.github/workflows/telegram-crossing.yml
                  .probe/telegram-crossing/controller.py
@@ -75,6 +100,7 @@ jobs:
           df -h .
 
       - name: Read the public client
+        if: steps.earlier.outputs.needed == 'yes'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TelegramMessenger/telegram-macos
@@ -83,6 +109,7 @@ jobs:
           persist-credentials: false
 
       - name: Read the GPUI revision used in the client
+        if: steps.earlier.outputs.needed == 'yes'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TelegramMessenger/gpui
@@ -91,6 +118,7 @@ jobs:
           persist-credentials: false
 
       - name: Read open-source plutil
+        if: steps.earlier.outputs.needed == 'yes'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: swiftlang/swift-corelibs-foundation
@@ -100,6 +128,7 @@ jobs:
           persist-credentials: false
 
       - name: Check versions, isolation and property-list conversion
+        if: steps.earlier.outputs.needed == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -121,6 +150,7 @@ jobs:
           python3 -I -B -c 'import plistlib,sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if b.startswith(b"bplist00") and plistlib.loads(b)=={"sample":3576} else 1)' "$work/out.plist"
 
       - name: Install Ubuntu build tools and the private virtual display
+        if: steps.earlier.outputs.needed == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,6 +165,7 @@ jobs:
           test -x /lib64/ld-linux-x86-64.so.2
 
       - name: Check out the pinned public dependencies
+        if: steps.earlier.outputs.needed == 'yes'
         working-directory: client
         shell: bash
         env:
@@ -165,6 +196,7 @@ jobs:
           df -h .
 
       - name: Compare both render paths on affected frames and check idle CPU with both versions
+        if: steps.earlier.outputs.needed == 'yes'
         shell: bash
         env:
           GIT_ALLOW_PROTOCOL: https
