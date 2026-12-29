@@ -1,0 +1,130 @@
+diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
+--- a/Devkit/gpui/src/desktop/window.rs
++++ b/Devkit/gpui/src/desktop/window.rs
+@@ -276,6 +276,7 @@
+ fn hand_frame(_: &Window) {}
+ 
+ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Option<stage::Scene> {
++    let _sample_stage = gpui::sample_costs::begin(7);
+     hand_frame(window);
+     media::sweep(cx, window);
+     text::install(window.text_system().clone());
+@@ -289,6 +290,7 @@
+     surface::set_visible(is_first || window.is_visible());
+     place::report(window, cx);
+     let drawn = surface::measure(w, h);
++    gpui::sample_costs::count(14, drawn as u64);
+     if drawn {
+         let time = frame_time(cx);
+         STAGED_AT.set(time);
+@@ -303,7 +305,10 @@
+         frame::begin(window);
+         #[cfg(feature = "desktop")]
+         RUST_PAGE.with_borrow_mut(|page| page.frame());
+-        hooks(|hooks| (hooks.frame)(w, h, window.scale_factor(), time));
++        hooks(|hooks| {
++            let _sample_swift = gpui::sample_costs::begin(8);
++            (hooks.frame)(w, h, window.scale_factor(), time);
++        });
+         media::read_asked();
+         stage::sweep(cx, window);
+     }
+@@ -413,6 +418,7 @@
+ }
+ 
+ fn await_frame(window: &mut Window, cx: &App) {
++    gpui::sample_costs::count(13, 1);
+     #[cfg(feature = "capture")]
+     if TICK.get().is_some() {
+         return;
+@@ -453,12 +459,14 @@
+ }
+ 
+ fn request_frame(window: &mut Window, cx: &App) {
++    gpui::sample_costs::count(38, 1);
+     #[cfg(feature = "capture")]
+     DUE.set(Some(f64::MIN));
+     queue_frame(window, cx);
+ }
+ 
+ fn queue_frame(window: &mut Window, cx: &App) {
++    gpui::sample_costs::count(11, 1);
+     if SHOWN.with_borrow(Option::is_none) {
+         return window.refresh();
+     }
+@@ -473,6 +481,7 @@
+ }
+ 
+ fn follow(window: &mut Window, cx: &App) {
++    gpui::sample_costs::count(12, 1);
+     await_frame(window, cx);
+     if !FOLLOWING.replace(true) {
+         window.on_next_frame(|window, cx| {
+@@ -525,6 +534,7 @@
+ }
+ 
+ fn advance(window: &mut Window, cx: &mut App) {
++    let _sample_advance = gpui::sample_costs::begin(5);
+     let _stage = stages::enter(stages::Stage::Frame);
+     #[cfg(feature = "capture")]
+     if idles() {
+@@ -545,6 +555,7 @@
+ 
+ fn restage(window: &mut Window, cx: &mut App) {
+     let Some(shown) = SHOWN.with_borrow(Option::clone)
++    let _sample_restage = gpui::sample_costs::begin(6);
+         .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor() && s.is_marked == stage::SHOWS_DAMAGE.get())
+     else {
+         return window.refresh();
+@@ -584,6 +595,7 @@
+ }
+ 
+ fn turn_scene(window: &mut Window, cx: &mut App) {
++    let _sample_turn = gpui::sample_costs::begin(9);
+     if STAGING.get() || NEXT.with_borrow(Option::is_some) {
+         return;
+     }
+@@ -602,6 +614,7 @@
+ 
+ fn await_turn(window: &mut Window, cx: &mut App) {
+     let Some(at) = next_turn().filter(|_| next_look().is_none()) else { return };
++    gpui::sample_costs::count(22, 1);
+     if TURN_AT.replace(Some(at)) == Some(at) {
+         return;
+     }
+@@ -774,6 +787,7 @@
+ }
+ 
+ pub fn settle(window: &mut Window, cx: &mut App) {
++    let _sample_settle = gpui::sample_costs::begin(10);
+     panes::enter(window);
+     picture_expired();
+     hand_frame(window);
+@@ -790,6 +804,11 @@
+     field::attend(window, cx);
+     drag_out::settle(window);
+     let pending = PENDING.take();
++    gpui::sample_costs::count(15, pending.redraw as u64);
++    gpui::sample_costs::count(16, pending.redraw_alone as u64);
++    gpui::sample_costs::count(17, pending.pace.is_some() as u64);
++    gpui::sample_costs::count(18, pending.link.is_some() as u64);
++    gpui::sample_costs::count(19, pending.wake.is_some() as u64);
+     panes::settle_others(cx);
+     if let Some(text) = pending.copy {
+         cx.write_clipboard(gpui::ClipboardKind::Standard, ClipboardItem::new_string(text));
+@@ -858,6 +877,7 @@
+         PACED.set(paced);
+     }
+     if paced.is_some() || next_look().is_some() {
++        gpui::sample_costs::count(21, paced.is_none() as u64);
+         follow(window, cx);
+     } else if let Some(due) = linked {
+         rest_until(due, window, cx);
+@@ -867,6 +887,7 @@
+     let generation = GENERATION.get() + 1;
+     GENERATION.set(generation);
+     if delay <= 0.02 {
++        gpui::sample_costs::count(20, 1);
+         if surface::request_redraw() {
+             request_frame(window, cx);
+         }
