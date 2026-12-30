@@ -218,8 +218,59 @@ fn open_emoji_panel(count: &usize, cx: &mut BenchAppContext) {
     });
 }
 
+struct LongMessage {
+    text: String,
+    opened: usize,
+}
+
+impl Render for LongMessage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .font_family("Segoe UI")
+            .text_size(px(14.))
+            .child(div().child(format!("{}. {}", self.opened, self.text)))
+    }
+}
+
+/// Different line on every frame, even when the fallback fonts are already known.
+#[gpui::bench(inputs = ["han-256", "han-1024", "han-4096", "kana-2048", "hangul-2048"], input_name = "text")]
+fn open_long_message(case: &&str, cx: &mut BenchAppContext) {
+    const CHINESE: &str = "今天天气很好，我们一起去公园散步吧，然后再去吃午饭，你觉得怎么样？";
+    let (sentence, length) = match *case {
+        "han-256" => (CHINESE, 256),
+        "han-1024" => (CHINESE, 1024),
+        "han-4096" => (CHINESE, 4096),
+        "kana-2048" => (
+            "今日は天気がいいので、公園を散歩してから、お昼ご飯を食べに行きましょう。",
+            2048,
+        ),
+        "hangul-2048" => (
+            "안녕하세요오늘은날씨가좋으니공원에서산책하고점심을먹으러갈까요",
+            2048,
+        ),
+        _ => unreachable!(),
+    };
+    let text = sentence.chars().cycle().take(length).collect();
+    let mut window = cx.add_empty_window();
+    window.simulate_resize(size(px(640.), px(720.)));
+    let message =
+        window.update(|window, cx| window.replace_root(cx, |_, _| LongMessage { text, opened: 0 }));
+    cx.run_until_idle();
+    let glyphs = window.update(|window, _| {
+        let counts = window.rendered_scene().primitive_counts();
+        counts.monochrome_sprites + counts.subpixel_sprites
+    });
+    assert!(glyphs > 100, "only {glyphs} glyphs were drawn");
+    cx.bench_renderer(message, |message, _, cx| {
+        message.opened += 1;
+        cx.notify();
+    });
+}
+
 gpui::bench_group!(
     benches,
+    open_long_message,
     shape_line,
     shape_lines,
     open_chat,

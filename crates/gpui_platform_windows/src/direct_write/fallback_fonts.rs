@@ -247,23 +247,13 @@ impl DirectWriteState {
             let Some(run_slice) = text.get(start..run_end) else {
                 return NamedLine::unnamed();
             };
-            let is_east_asian = cluster.starts_with(is_east_asian_character);
-            let han_forms = if is_east_asian {
-                han_forms
-            } else {
-                HanForms::None
-            };
-            // The text that DirectWrite can be asked about together with this cluster.
-            let stretch = run_slice.split(|character| {
-                !stands_alone(character) || is_east_asian_character(character) != is_east_asian
-            });
             let served = self.serve(
                 components,
                 &mut served_fonts,
                 run_font,
                 han_forms,
                 cluster,
-                stretch.into_iter().next().unwrap_or_default(),
+                run_slice,
             );
             let is_simple = cluster.chars().all(is_simple);
             let Served::Named(font) = served else {
@@ -314,8 +304,7 @@ impl DirectWriteState {
         line
     }
 
-    /// Returns the font of `cluster` in text that requests the font `font_id`. `stretch` starts with
-    /// the cluster and has only characters of the same kind, or is empty.
+    /// Returns the font of `cluster` at the start of the remaining text in this font run.
     fn serve(
         &self,
         components: &DirectWriteComponents,
@@ -323,8 +312,14 @@ impl DirectWriteState {
         font_id: FontId,
         han_forms: HanForms,
         cluster: &str,
-        stretch: &str,
+        run: &str,
     ) -> Served {
+        let is_east_asian = cluster.starts_with(is_east_asian_character);
+        let han_forms = if is_east_asian {
+            han_forms
+        } else {
+            HanForms::None
+        };
         let mut characters = cluster.chars();
         let character = characters.next().filter(|_| characters.next().is_none());
         let known = match character {
@@ -355,8 +350,7 @@ impl DirectWriteState {
             return served;
         };
         // Asking for one Chinese character takes as long as for the rest of the sentence.
-        let end = stretch.char_indices().nth(MAX_STRETCH);
-        let stretch = &stretch[..end.map_or(stretch.len(), |(end, _)| end)];
+        let stretch = fallback_stretch(run, is_east_asian);
         let stretch = if stretch.is_empty() { cluster } else { stretch };
         let (served, mapped) = self
             .map_text(components, served_fonts, font_id, han_forms, stretch)
@@ -638,6 +632,19 @@ fn typography_of(face: &IDWriteFontFace3) -> Typography {
     }
 }
 
+/// Only look ahead on a cache miss. Scanning to the end of the run for every character
+/// makes laying out an unbroken line quadratic, even with all its fonts cached.
+fn fallback_stretch(run: &str, is_east_asian: bool) -> &str {
+    let mut end = 0;
+    for character in run.chars().take(MAX_STRETCH) {
+        if !stands_alone(character) || is_east_asian_character(character) != is_east_asian {
+            break;
+        }
+        end += character.len_utf8();
+    }
+    &run[..end]
+}
+
 /// Returns the clusters of `text` that can need a fallback font, with the offsets of their starts.
 fn clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
@@ -729,7 +736,7 @@ mod tests {
 
     use super::{
         super::DirectWriteTextSystem, MAX_CLUSTERS, MAX_STRETCH, Typography, clusters,
-        typography_of,
+        fallback_stretch, typography_of,
     };
 
     /// A text system whose user has `preferred` as the first Chinese, Japanese or Korean locale.
@@ -901,6 +908,22 @@ mod tests {
             assert!(typography == expected, "{family}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_fallback_stretch_counts_whole_characters_of_one_kind() {
+        let prefix = "𠀀".repeat(MAX_STRETCH - 1) + "あ";
+        let text = format!("{prefix}下");
+        assert_eq!(fallback_stretch(&text, true), prefix);
+        for (text, expected, east_asian) in [
+            ("中文かな한국어", "中文かな", true),
+            ("한글中文", "한글", false),
+            ("あか\u{3099}い", "あか", true),
+            ("日。A本", "日。", true),
+            ("✓日本", "", false),
+        ] {
+            assert_eq!(fallback_stretch(text, east_asian), expected);
+        }
     }
 
     #[test]
