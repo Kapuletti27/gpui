@@ -22,11 +22,39 @@ pub(super) enum Script {
     Common,
     Latin,
     Cyrillic,
+    Greek,
+    Armenian,
 }
 
 fn script(character: char) -> Option<Script> {
+    // Encoding the line and grouping the words both check the script of each letter.
+    // Keep one byte per code point through the Armenian block for both passes.
+    const END: usize = 0x590;
+    const SCRIPTS: [Option<Script>; END] = {
+        let mut scripts = [None; END];
+        let mut index = 0;
+        while index < END {
+            scripts[index] = plain_script(char::from_u32(index as u32).unwrap());
+            index += 1;
+        }
+        scripts
+    };
+    if let Some(&script) = SCRIPTS.get(character as usize) {
+        return script;
+    }
+    if matches!(character, '\u{1F00}'..='\u{1FFF}') && character.is_alphabetic() {
+        return Some(Script::Greek);
+    }
+    plain_script(character)
+}
+
+const fn plain_script(character: char) -> Option<Script> {
     match character {
-        'A'..='Z' | 'a'..='z' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ɏ' => Some(Script::Latin),
+        'A'..='Z' | 'a'..='z' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ɏ' | '\u{1E00}'..='\u{1EFF}' => {
+            Some(Script::Latin)
+        }
+        'Ά' | 'Έ'..='Ί' | 'Ό' | 'Ύ'..='Ρ' | 'Σ'..='ώ' => Some(Script::Greek),
+        'Ա'..='Ֆ' | 'ա'..='և' => Some(Script::Armenian),
         '\u{400}'..='\u{482}' | '\u{48A}'..='\u{52F}' => Some(Script::Cyrillic),
         ' '..='~'
         | '\u{A0}'
@@ -59,33 +87,43 @@ pub(super) struct PlainTextAnalyzer {
     common: Option<DWRITE_SCRIPT_ANALYSIS>,
     latin: Option<DWRITE_SCRIPT_ANALYSIS>,
     cyrillic: Option<DWRITE_SCRIPT_ANALYSIS>,
+    greek: Option<DWRITE_SCRIPT_ANALYSIS>,
+    armenian: Option<DWRITE_SCRIPT_ANALYSIS>,
 }
 
 impl PlainTextAnalyzer {
     pub(super) fn new(factory: &IDWriteFactory5) -> Result<Self> {
         // SAFETY: `factory` is a live COM object.
         let analyzer: IDWriteTextAnalyzer2 = unsafe { factory.CreateTextAnalyzer()? }.cast()?;
-        let script = |code: &[u8; 4]| {
-            (0..512)
-                .map(|script| DWRITE_SCRIPT_ANALYSIS {
-                    script,
-                    shapes: DWRITE_SCRIPT_SHAPES_DEFAULT,
-                })
-                .map_while(|analysis| {
-                    let mut properties = DWRITE_SCRIPT_PROPERTIES::default();
-                    // SAFETY: `properties` outlives the call, and an unknown script id is an error.
-                    unsafe { analyzer.GetScriptProperties(analysis, &mut properties) }.ok()?;
-                    Some((analysis, properties))
-                })
-                .find(|(_, properties)| properties.isoScriptCode == u32::from_le_bytes(*code))
-                .map(|(analysis, _)| analysis)
-        };
-        let [common, latin, cyrillic] = [b"Zyyy", b"Latn", b"Cyrl"].map(script);
+        // Look up all five script IDs in one walk of the DirectWrite script table.
+        let tags = [b"Zyyy", b"Latn", b"Cyrl", b"Grek", b"Armn"];
+        let mut found = tags.map(|_| None);
+        for script in 0..512 {
+            let analysis = DWRITE_SCRIPT_ANALYSIS {
+                script,
+                shapes: DWRITE_SCRIPT_SHAPES_DEFAULT,
+            };
+            let mut properties = DWRITE_SCRIPT_PROPERTIES::default();
+            // SAFETY: `properties` outlives the call, and an unknown script id is an error.
+            if unsafe { analyzer.GetScriptProperties(analysis, &mut properties) }.is_err() {
+                break;
+            }
+            let code = properties.isoScriptCode.to_le_bytes();
+            if let Some(i) = tags.iter().position(|&tag| *tag == code) {
+                found[i].get_or_insert(analysis);
+                if found.iter().all(Option::is_some) {
+                    break;
+                }
+            }
+        }
+        let [common, latin, cyrillic, greek, armenian] = found;
         Ok(Self {
             analyzer,
             common,
             latin,
             cyrillic,
+            greek,
+            armenian,
         })
     }
 
@@ -281,6 +319,8 @@ impl PlainTextScratch {
         let script = match script {
             Script::Latin => analyzer.latin.as_ref()?,
             Script::Cyrillic => analyzer.cyrillic.as_ref()?,
+            Script::Greek => analyzer.greek.as_ref()?,
+            Script::Armenian => analyzer.armenian.as_ref()?,
             Script::Common => analyzer.common.as_ref()?,
         };
         let text = &self.text[range];
@@ -707,6 +747,32 @@ mod tests {
     }
 
     #[test]
+    fn everyday_messages_reuse_the_glyphs_of_their_script() -> Result<()> {
+        let (fonts, ids) = text_system()?;
+        let font_id = ids[0];
+        for text in [
+            "Αύριο στις 10:30, Αθήνα",
+            "Βόλτα, ὁ δρόμος",
+            "Բարի լույս, Երևան",
+            "Hẹn gặp lại, Huyền!",
+            "To Αύριο, Привет — Երևան  ",
+        ] {
+            let runs = [FontRun {
+                font_id,
+                len: text.len(),
+            }];
+            for size in [14.0, 11.5] {
+                for _ in 0..3 {
+                    let (expected, plain) = layouts(&fonts, text, size, &runs);
+                    let plain = plain.map(|layout| format!("{layout:?}"));
+                    assert_eq!(plain, Some(format!("{expected:?}")), "{text:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn plain_lines_match_the_lines_of_a_text_layout() -> Result<()> {
         let (fonts, font_ids) = text_system()?;
         for text in [
@@ -839,6 +905,9 @@ mod tests {
             "a\nb",
             "a\u{200B}b",
             "e\u{301}",
+            "α\u{301}",
+            "e\u{323}\u{302}",
+            "Ϣ",
             "שלום",
             "سلام",
             "日本",
