@@ -11,8 +11,8 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 FILES = {
-    "sample-input/driver.py": "a1531c9821b4eac95a2ae03a4c73218d614e1fa8815b0be13fb52dfcb9a9c2de",
-    "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
+    "sample-input/driver.py": "17e397f94d7162defff125fcc38d1186a5efa285a0a98262114014ba3345fa3e",
+    "sample-input/observer.py": "777407b27352a9b049566d84abdbde2792f9ca5da5c05decacf1a549391a20bf",
     "sway-final/.probe/wayland-sway/keyboard.c": "4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30",
     "virtual.xml": "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5",
 }

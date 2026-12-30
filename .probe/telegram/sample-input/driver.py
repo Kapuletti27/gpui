@@ -20,7 +20,7 @@ BASE = Path(__file__).resolve().parents[1]
 CLEAN = {"CI": "true", "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
 OBSERVER = BASE / "sample-input/observer.py"
 SOURCE = BASE / "sway-final/.probe/wayland-sway/keyboard.c"
-OBS_SHA = "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c"
+OBS_SHA = "777407b27352a9b049566d84abdbde2792f9ca5da5c05decacf1a549391a20bf"
 KEY_SHA = "4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30"
 XML_SHA = "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5"
 
@@ -64,9 +64,15 @@ def observe(binary, root):
         stack.callback(obs.stop, app)
         return app
 
+    def prepare(pid, pump):
+        marker = verify_account(root, pid, 15, pump)
+        def current():
+            check(verify_account(root, pid, 0) == marker, "sample changed")
+        return current
+
     obs.spawn = sample
     sys.argv = [str(OBSERVER), "--services-only" if binary is None else str(binary), str(root)]
-    return obs.main()
+    return obs.main(prepare)
 
 
 def build_keyboard(work, xml):
@@ -136,7 +142,7 @@ def close_child(child):
 def close_observer(child):
     global stage
     status = close_child(child)
-    if status in range(41, 49):
+    if status in range(41, 49) or status in range(50, 55):
         stage = status
 
 
@@ -191,13 +197,15 @@ def attach_keyboard(stack, root, observer, keyboard):
     return vk
 
 
-def verify_account(root, pid, timeout):
+def verify_account(root, pid, timeout, pump=None):
     # This file is made by the completion callback of OfflineAccountSeed.run.
     # It lives only in the fresh private fixture's HOME and identifies this process.
     ready = root / "sample-ready"
     limit = time.monotonic() + timeout
     while not os.path.lexists(ready):
         check(time.monotonic() < limit, "sample is not ready")
+        if pump is not None:
+            pump()
         time.sleep(.025)
     info = ready.lstat()
     expected = f"search-sample-{pid}".encode("ascii")

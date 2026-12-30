@@ -1,4 +1,4 @@
-"""Use one Linux Telegram debug build for separate Wayland and X11 sample sessions."""
+"""Compare a released physical key in the same Linux Telegram debug build on two Wayland sessions."""
 import hashlib
 import json
 import os
@@ -9,7 +9,6 @@ import stat
 import shutil
 import subprocess as sp
 import sys
-import tempfile
 from time import monotonic
 
 HERE = Path(__file__).resolve().parent
@@ -17,43 +16,13 @@ CLIENT = "6884dfa840d54df5a4e3afb10adeebb278990d31"
 BASE = "0632493b11fe8f18b3ade96536981f67b4f494f7"
 PIN = "b0459f8e71d4158a9f16756f32743f3c06c06c99"
 IOS = "ab2c2ee06f717e6dbec69c5429e68085cc60f389"
-BRANCH = "verify/linux-sample-signals-6884dfa8-29"
+BRANCH = "verify/wayland-seed-before-shortcuts-6884-29"
 MODULES = ("packages/Loom", "third-party/widget-sandbox", "third-party/twidget", "submodules/tlottie",
            "submodules/tg_owt", "submodules/tgcalls", "submodules/libprisma", "submodules/tinyasr", "tools/agent-harness")
 NESTED = ("third-party/mtproto-engine", "third-party/td/td")
-ROWS = "packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift"
-CHAT = "packages/ChatInputPanel/Sources/ChatInputPanel/ChatInputView.swift"
 WINDOW = "rust/window/Cargo.toml"
 LOOM = "packages/Loom/Devkit/gpui"
 CRATES = ("gpui", "gpui_platform", "gpui_renderer_cpu", "gpui_renderer_wgpu", "gpui_renderer_metal")
-
-
-READY = b"""        #if os(Linux) && DEBUG
-        if ProcessInfo.processInfo.environment["LOOM_OFFLINE_IDLE"] == "1",
-           let directory = ProcessInfo.processInfo.environment["HOME"],
-           CommandLine.arguments.dropFirst().starts(with: ["--root", directory + "/profile", "--sample",
-                                                            directory + "/empty", "--open", "chat.screen",
-                                                            "--peer", "7770002", "--day"]),
-           chatInteraction.peerId.toInt64() == 7_770_002, chatInteraction.mode == .history {
-            try? Data("offline-history-7770002".utf8).write(to: URL(fileURLWithPath: directory + "/chat-ready"),
-                                                            options: .atomic)
-        }
-        #endif
-"""
-LIST_READY = br"""        #if os(Linux) && DEBUG
-        if order.count >= 14, ProcessInfo.processInfo.environment["GPUI_SAMPLE_ARM"] == "list",
-           ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_CHATS"] == "16",
-           let directory = ProcessInfo.processInfo.environment["HOME"],
-           CommandLine.arguments.dropFirst().starts(with: ["--root", directory + "/profile", "--sample",
-                                                            directory + "/empty", "--day"]) {
-            let target = URL(fileURLWithPath: directory + "/list-ready")
-            if !FileManager.default.fileExists(atPath: target.path) {
-                try? Data("offline-list-16".utf8).write(to: target, options: .atomic)
-            }
-        }
-        #endif
-"""
-
 
 def require(ok, message):
     if not ok:
@@ -166,15 +135,6 @@ def elf(path):
     return sha(path)
 
 
-def resolved_gpui(app, expected, temp):
-    # Query the Linux loader in the same clean environment. No application entry point is run.
-    cmd = [*network_jail()[:-3], "/lib64/ld-linux-x86-64.so.2", "--list", app]
-    trace = sp.run(cmd, cwd=temp, capture_output=True, text=True, timeout=25)
-    paths = re.findall(r"(?m)^\s*(?:libloom_gpui\.so\s+=>\s+)?(/[^\n]+?/libloom_gpui\.so)\s+\(0x", trace.stdout)
-    announce("loader", code=trace.returncode, resolved=len(paths), missing=trace.stdout.count("not found"))
-    require(trace.returncode == 0 and len(paths) == 1 and sha(Path(paths[0])) == expected, "unresolved or different linked GPUI")
-
-
 def diagnostic(line):
     line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
     if not line or re.search(r"password|secret|auth[=:]|bearer |x-access-token|token=|credential|authorization|key[=:]", line, re.I):
@@ -260,15 +220,12 @@ XML_SHA = "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5"
 IMAGE = "ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a"
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 CHECKS = {
-    "gpui.patch": "1573bb084ba2a3ddaf0e896f849bedc4372ef192cb167b33c0b9dedd7da31b82",
-    "loom.patch": "13cb01b198af6ba183bd64c75a967feb3e8ada4a4208f73f55a06fa5b291ec66",
-    "sample.py": "659d3e6410101c5fbff40fd7c50d550666655e73f4c025d7bfa6e036580248de",
     "debug-bundle/pack.py": "61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f",
     "offline-run/Dockerfile": "98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805",
-    "offline-run/run.py": "a1aee4d19bc139c9176fb81fd32b5b497e40dd541e7f550cf8e173da3a403129",
+    "offline-run/run.py": "9a6c6bb607e72a4dbe0fe7490623c672c5891347c14a01ff3190b758574d4e88",
     "sample-export/check.py": "d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583",
-    "sample-input/driver.py": "a1531c9821b4eac95a2ae03a4c73218d614e1fa8815b0be13fb52dfcb9a9c2de",
-    "sample-input/observer.py": "81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c",
+    "sample-input/driver.py": "17e397f94d7162defff125fcc38d1186a5efa285a0a98262114014ba3345fa3e",
+    "sample-input/observer.py": "777407b27352a9b049566d84abdbde2792f9ca5da5c05decacf1a549391a20bf",
     "sway-final/.probe/wayland-sway/keyboard.c": "4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30"
 }
 SEED = "packages/TelegramHelpers/Sources/TelegramHelpers/OfflineAccountSeed.swift"
@@ -313,17 +270,6 @@ def initial_manifest(window, core):
     return window + patch.encode()
 
 
-def changes(chat, rows, window, core):
-    require(blob(rows) == "85e2c6fd7d48f9f2779afffa64fa2f8ecf7a4554", "wrong chat list")
-    ready = b"        order = result.keys\n"
-    require(rows.count(ready) == 1 and LIST_READY not in rows, "chat list anchor")
-    listing = rows.replace(ready, ready + LIST_READY)
-    require(blob(chat) == "fc225afa387c98c71dc080d96b2a9d65b5f2aca3", "host revision")
-    anchor = b"        bindIncomingTypingDraft(for: chatInteraction.chatLocation, animated: false)\n"
-    require(chat.count(anchor) == 1 and READY not in chat and b"[patch." not in window, "ambiguous probe anchor")
-    return chat.replace(anchor, anchor + READY), listing, initial_manifest(window, core)
-
-
 def mark_seed(source):
     # In an isolated sample only. Both Wayland runs use this same client.
     heading = b'            NSLog("OfflineAccountSeed: switched to the offline account")\n'
@@ -333,7 +279,7 @@ def mark_seed(source):
     return result
 
 
-def prepare(client, core, xml, scratch):
+def prepare(client, core, xml):
     source_checks()
     modules(client)
     preflight(client)
@@ -345,9 +291,6 @@ def prepare(client, core, xml, scratch):
     for path, expected in HOST.items():
         f = client / path
         require(f.resolve() == f and blob(f.read_bytes()) == expected, "source mismatch " + path)
-    for repo, name in [(core, "gpui.patch"), (client / "packages/Loom", "loom.patch")]:
-        git(repo, "apply", "--check", "--whitespace=error-all", str(HERE / name))
-    instrument(client, core, scratch)
     # The seed completion record never goes into the packaged binary's directory.
     # It is made inside the one-use private profile of the offline test.
     seed = client / SEED
@@ -355,19 +298,12 @@ def prepare(client, core, xml, scratch):
     seed.write_bytes(marked_seed)
     sp.run(["swiftc", "-frontend", "-parse", "-D", "DEBUG", str(seed)], cwd=client, check=True, timeout=60)
     require(seed.read_bytes() == marked_seed, "seed marker changed")
-    # The two X11 screen markers still require their own arguments and environment.
-    before = [(client / p).read_bytes() for p in (CHAT, ROWS, WINDOW)]
-    marked, listing, patched = changes(*before, core)
-    require((blob(marked), blob(listing)) == (
-        "41d633e69476037d7e910780cd3355b6e66e809c", "b289fe9da0ec8976beb089614994ae4c49971835"
-    ), "wrong offline markers")
-    for name, data in [(CHAT,marked), (ROWS,listing), (WINDOW,patched)]:
-        target = client / name
-        require(target.resolve() == target and target.is_file(), "unexpected path")
-        target.write_bytes(data)
-    announce("sample-inputs", client=CLIENT, engine=BASE, gpui=PIN, list_view=blob(listing),
-             seed_view=blob(marked_seed), sample_view=blob(marked), sample_manifest=blob(patched),
-             gpui_probe=sha(HERE / "gpui.patch"), loom_probe=sha(HERE / "loom.patch"))
+    target = client / WINDOW
+    patched = initial_manifest(target.read_bytes(), core)
+    target.write_bytes(patched)
+    require(target.read_bytes() == patched, "wrong window manifest")
+    announce("sample-inputs", client=CLIENT, engine=BASE, gpui=PIN,
+             seed_view=blob(marked_seed), sample_manifest=blob(patched))
     announce("inputs", gpui=PIN, telegram=CLIENT, engine=BASE, tested=sha(PATCH), window=sha(client / WINDOW))
 
 
@@ -446,8 +382,7 @@ def patched_window(client, core, work, record):
         require(sha(target) == sha(lib), "incomplete library")
         return target
     finally:
-        # Undo only this exact patch in the temporary checkout before adding
-        # X11 counters. The packaged baseline and copied .so are independent.
+        # Undo only this exact patch. The packaged baseline and copied .so are independent.
         git(core, "apply", "--reverse", "--check", str(PATCH))
         git(core, "apply", "--reverse", str(PATCH))
         require(not git(core, "status", "--porcelain") and
@@ -513,73 +448,9 @@ def exercise(work, bundle, lib, xml, image, tg, a):
                   f"growth={int(m['growth'])} cpu_one_core_pct={float(m['cpu_one_core_pct']):.3f}")
 
 
-def trace_patch(root, name, checksum, blobs, scratch):
-    work = HERE / name
-    require(sha(work) == checksum, "diagnostic changed " + name)
-    for file, pair in blobs.items():
-        target = root / file
-        require(target.resolve() == target and blob(target.read_bytes()) == pair[0], "wrong source " + file)
-    if scratch is not None:
-        # Test the patch on five throwaway copies before the expensive app build.
-        # Keep the real sources pristine until after the Wayland comparison.
-        with tempfile.TemporaryDirectory(dir=scratch, prefix="trace-check-") as folder:
-            stage = Path(folder)
-            require(not any((d/".git").exists() for d in (stage, *stage.parents)), "unexpected checkout")
-            for file in blobs:
-                dst = stage / file
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes((root / file).read_bytes())
-            git(stage, "apply", "--whitespace=error-all", str(work))
-            for file, pair in blobs.items():
-                data = (stage / file).read_bytes()
-                require(blob(data) == pair[1], "unexpected preview " + file)
-                src = b"#[cfg(any())]\nmod measured_source {\n" + data + b"\n}\n"
-                sp.run(["rustc", "--edition=2024", "--crate-type=lib", "--crate-name", "x11_parse",
-                        "--emit=metadata", "-o", "-", "-"], input=src, cwd=stage, check=True,
-                       stdout=sp.DEVNULL, timeout=60)
-                announce("parsed", source=file, result=pair[1])
-        return
-    for phase in (["--check"], []):
-        git(root, "apply", "--whitespace=error-all", *phase, str(work))
-    require(git(root, "diff", "--name-only").splitlines() == sorted(blobs), "extra edits " + name)
-    git(root, "diff", "--check")
-    for file, pair in blobs.items():
-        data = (root / file).read_bytes()
-        require(blob(data) == pair[1], "unexpected edit " + file)
-
-
-def instrument(client, core, scratch=None):
-    trace_patch(core, "gpui.patch", "1573bb084ba2a3ddaf0e896f849bedc4372ef192cb167b33c0b9dedd7da31b82", {
-        "crates/gpui/src/gpui.rs": ("025702ba6619c3915f7e9d50810f9caf9ef661ce", "86edda72245965f577dda028c39a40fbb8f0a4d1"),
-        "crates/gpui/src/window.rs": ("558c73a4acabf1ae899a144860c7a73f10d2d05f", "3dc0863b0f9d25ef94c6718b31215637a11dab90"),
-        "crates/gpui_platform_linux/src/linux/x11/client.rs": ("2d4d23d7a024b7e35fcfc28f23014508d5c92a32", "2dc0f01cb23c76238afe466fa756d19cc8e8eba9"),
-        "crates/gpui_renderer_cpu/src/renderer.rs": ("9b6319f00c826512c04719975b8a55ed8981fe31", "ec6fff44d1a293368d84eebbd2a78f4f2a8d0fa1"),
-    }, scratch)
-    trace_patch(client / "packages/Loom", "loom.patch", "13cb01b198af6ba183bd64c75a967feb3e8ada4a4208f73f55a06fa5b291ec66", {
-        "Devkit/gpui/src/desktop/window.rs": ("e6f5015ed3fdfd5c6434ff2764b4fbe48045d14e", "d96613d111dbc06fc8a0b7f3251a83c043f5d858"),
-    }, scratch)
-
-
-def measure(app, temp, label):
-    sample = HERE / "sample.py"
-    result = temp / (label + ".json")
-    sp.run([*network_jail(), sample, "sample", app, label, result], cwd=temp, timeout=290, check=True)
-    data = json.loads(result.read_bytes())
-    runpy.run_path(str(sample))["validate"](data, label)
-    for phase, values in data["phases"].items():
-        announce("cpu", label=label, phase=phase, hz=data["hz"], threads=values["threads"],
-                 size=values["size"], **values["summary"])
-        if values["counters"]:
-            announce("counts", label=label, phase=phase, **values["counters"])
-            select = (0, 1, 2, 3, 4, 5, 6, 9, 11, 39, 40, 52, 55, 60)
-            announce("intervals", label=label, phase=phase, indices=select,
-                     series=[[row[i] for i in select] for row in values["series"]])
-    return data
-
-
 def build(client, core, xml, work):
     work.mkdir()
-    prepare(client, core, xml, work)
+    prepare(client, core, xml)
     require(shutil.disk_usage(client).free >= 26 * (1 << 30), "insufficient space")
     engine = work / "engine"
     monitor("stage", ["python3", "-B", "tools/engine/stage.py", engine, "--jobs", "4"], client, work, 1800)
@@ -627,29 +498,6 @@ def wayland(client, core, xml, work):
     exercise(work, bundle, replacement, xml, image, tg, before)
 
 
-def x11(client, core, temp):
-    app, record = original(client, core, temp)
-    binary = record["raw"]
-    instrument(client, core)
-    required = [core / "crates" / name / "Cargo.toml" for name in ("gpui", "gpui_renderer_cpu", "gpui_platform_linux")]
-    required.append(client / LOOM / "Cargo.toml")
-    libs = rebuild("trace", client, temp, required, record["lock"], record["deps"], record["initial"])
-    library = elf(libs)
-    require(not (temp / LIB).exists() or library != sha(temp / LIB), "wrong library")
-    resolved_gpui(app, library, temp)
-    announce("instrumented", telegram=binary, gpui=library)
-    results = {}
-    for label in ("reference", "chat", "list"):
-        require(elf(app) == binary and elf(libs) == library, "binary changed")
-        try:
-            results[label] = measure(app, temp, label)
-        except (sp.CalledProcessError, sp.TimeoutExpired) as exc:
-            announce("sample-failure", label=label, kind=type(exc).__name__)
-    require(set(results) == {"reference", "chat", "list"}, "incomplete process measurements")
-    require(len({tuple(item["phases"]["visible"]["size"]) for item in results.values()}) == 1, "window sizes")
-    announce("complete", environments=list(results), platform="Xvfb", options="debug Swift, release Rust")
-
-
 def run():
     env = os.environ
     require(sys.platform == "linux" and sys.flags.isolated and sys.flags.utf8_mode and os.getuid() == os.geteuid() > 0,
@@ -664,13 +512,11 @@ def run():
     work = Path(env["RUNNER_TEMP"]).resolve(strict=True) / "held-release"
     client, core, xml = root / "client", root / "core", root / "protocol/protocol/virtual-keyboard-unstable-v1.xml"
     require(client.resolve() == client and core.resolve() == core and xml.resolve() == xml, "wrong path")
-    require(len(sys.argv) == 2 and sys.argv[1] in ("build", "wayland", "x11"), "unknown phase")
+    require(len(sys.argv) == 2 and sys.argv[1] in ("build", "wayland"), "unknown phase")
     if sys.argv[1] == "build":
         build(client, core, xml, work)
-    elif sys.argv[1] == "wayland":
-        wayland(client, core, xml, work)
     else:
-        x11(client, core, work)
+        wayland(client, core, xml, work)
 
 
 if __name__ == "__main__":

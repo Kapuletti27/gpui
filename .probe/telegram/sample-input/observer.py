@@ -252,9 +252,42 @@ class SearchActions:
         node.clear_cache()
         require(node.get_process_id() == self.pid, "control owner changed")
 
-    def find(self, label, roles):
-        self.guard()
-        return find_owned(self.atspi.get_desktop(0), self.pid, label, roles)
+    def locate(self, label, roles, seconds, need_action=False):
+        # A rebuild can retire AT-SPI objects in the middle of a walk. A new
+        # read must start at the root. Never repeat an activation or a focus.
+        from gi.repository import GLib
+        stable = None
+        errors = 0
+
+        def probe():
+            nonlocal errors, stable
+            self.guard()
+            try:
+                node = find_owned(self.atspi.get_desktop(0), self.pid, label, roles)
+                if node is None:
+                    stable = None
+                    return None
+                info = node.get_action_iface() if need_action else None
+                if need_action:
+                    actions = info.get_n_actions() if info is not None else 0
+                    require(actions in (0, 1), "ambiguous Add Shortcut action")
+                    if not actions:
+                        stable = None
+                        return None
+                role = node.get_role_name()
+                require(role in roles and label in (node.get_name(), node.get_description()),
+                        "control changed")
+            except GLib.Error:
+                errors += 1
+                require(errors <= 3, "accessibility tree unavailable")
+                stable = None
+                return None
+            if stable != role:
+                stable = role
+                return None
+            return node, info
+
+        return wait_for(probe, "missing or unstable control", seconds)
 
     def focused(self):
         self.owned(self.field)
@@ -263,18 +296,23 @@ class SearchActions:
     def ready(self):
         global stage
         stage = 45
-        button = wait_for(lambda: self.find("Add Shortcut", self.BUTTON), "no Add Shortcut", 40)
+        button, action = self.locate("Add Shortcut", self.BUTTON, 40, need_action=True)
+        stage = 51
         self.owned(button)
-        action = button.get_action_iface()
+        require(button.get_role_name() in self.BUTTON and
+                "Add Shortcut" in (button.get_name(), button.get_description()), "button changed")
         require(action is not None and action.get_n_actions() == 1, "ambiguous Add Shortcut action")
+        stage = 52
         require(action.do_action(0), "Add Shortcut refused")
         stage = 46
-        self.field = wait_for(lambda: self.find("Search Actions", self.FIELD), "no Search Actions")
+        self.field, _ = self.locate("Search Actions", self.FIELD, 15)
+        stage = 53
         self.owned(self.field)
         component = self.field.get_component_iface()
         if not self.focused():
             require(component is not None and component.grab_focus(), "field refused focus")
         wait_for(lambda: True if self.focused() else None, "field not focused")
+        stage = 54
         deadline = time.monotonic() + 2
         missing = False
         while True:
@@ -338,7 +376,7 @@ def profile_is_private(root):
             and stat.S_IMODE(path.parent.stat().st_mode) == 0o700)
 
 
-def session(binary, root, pipe, output):
+def session(binary, root, pipe, output, prepare):
     global stage
     require(sys.platform == "linux" and os.geteuid() == os.getuid() != 0
             and sys.flags.isolated and os.environ.get("CI") == "true", "isolated Linux CI only")
@@ -393,7 +431,18 @@ def session(binary, root, pipe, output):
         wait_for(lambda: check_sway(app.pid), "Telegram did not receive window focus", 30)
         stage = 44
         wait_for(lambda: True if profile_is_private(root) else None, "missing private profile", 5)
-        field = SearchActions(atspi, app.pid, guard)
+        # The private profile exists before the offline account is populated.
+        # Do not traverse a login screen that the account switch will replace.
+        stage = 50
+        require(prepare is not None, "missing sample readiness check")
+        still_seeded = prepare(app.pid, check_bus)
+
+        def verify():
+            guard()
+            still_seeded()
+
+        verify()
+        field = SearchActions(atspi, app.pid, verify)
         def bounds():
             require(field.read() > 0 and field.field.get_process_id() == app.pid, "unverified search")
             require("Search Actions" in (field.field.get_name(), field.field.get_description()), "wrong field")
@@ -449,7 +498,7 @@ def report(field, pipe, output, capture):
         print("read", field.read(), file=output, flush=True)
 
 
-def main():
+def main(prepare=None):
     global stage
     stage = 2
     def interrupted(*_):
@@ -462,7 +511,7 @@ def main():
         signal.signal(signal.SIGALRM, interrupted)
         signal.alarm(120)
         binary = None if sys.argv[1] == "--services-only" else Path(sys.argv[1])
-        session(binary, Path(sys.argv[2]), sys.stdin.buffer, sys.stdout)
+        session(binary, Path(sys.argv[2]), sys.stdin.buffer, sys.stdout, prepare)
         return 0
     except NoText:
         print("no-text", flush=True)

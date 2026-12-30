@@ -1,14 +1,14 @@
-name: Verify Telegram sample readiness, Wayland input and X11 frame counts
+name: Check Wayland release after the offline account has opened
 
 'on':
   push:
-    branches: ['verify/linux-sample-signals-6884dfa8-29']
+    branches: ['verify/wayland-seed-before-shortcuts-6884-29']
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-sample-signals-6884dfa8-29
+  group: wayland-seed-before-shortcuts-6884-29
   cancel-in-progress: false
 
 jobs:
@@ -17,16 +17,16 @@ jobs:
       github.repository == 'Kapuletti27/gpui' &&
       github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
       github.event.repository.fork == true && github.event.repository.private == false &&
-      github.ref == 'refs/heads/verify/linux-sample-signals-6884dfa8-29' &&
+      github.ref == 'refs/heads/verify/wayland-seed-before-shortcuts-6884-29' &&
       github.run_attempt == 1 && github.event.created == true &&
       github.event.before == '0000000000000000000000000000000000000000' &&
       github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 265
     env:
       REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
-      PARENT: 9de9e93bfd6dc59bdaf9c460238813d34309421c
-      PROBE_BASE: 9de69ac0a00d1ef37efc48b6c425cd5e7022c757
+      PARENT: 2ee9e0e5b1cdc8d6cdc82747331d87021b72e90b
+      PROBE_BASE: 9de9e93bfd6dc59bdaf9c460238813d34309421c
       PROTOCOL: 4b9cc29664f178cf380ccfe7f98405d38dffda3c
       BASE: 0632493b11fe8f18b3ade96536981f67b4f494f7
       CLIENT: 6884dfa840d54df5a4e3afb10adeebb278990d31
@@ -49,34 +49,31 @@ jobs:
             .github/workflows
             .probe/telegram
 
-      - name: Verify the isolated branch, its six changes and their checksums
+      - name: Verify the isolated branch, its five changes and their checksums
         working-directory: driver
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 && "$RUNNER_OS" == Linux ]]
           [[ "$GITHUB_ACTOR" == Kapuletti27 && "$GITHUB_TRIGGERING_ACTOR" == Kapuletti27 ]]
-          [[ "$GITHUB_REF" == refs/heads/verify/linux-sample-signals-6884dfa8-29 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/verify/wayland-seed-before-shortcuts-6884-29 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $PARENT" ]]
           [[ "$(git rev-list --parents -n 1 HEAD^)" == "$PARENT $PROBE_BASE" ]]
           [[ -z "$(git status --porcelain)" ]]
-          files=(.github/workflows/telegram-sample-wayland.yml .probe/telegram/compare_layout.py .probe/telegram/loom.patch .probe/telegram/offline-run/run.py .probe/telegram/sample-input/driver.py .probe/telegram/sway-final/.probe/wayland-sway/keyboard.c)
+          files=(.github/workflows/telegram-sample-wayland.yml .probe/telegram/compare_layout.py .probe/telegram/offline-run/run.py .probe/telegram/sample-input/driver.py .probe/telegram/sample-input/observer.py)
           diff -u <(printf 'M\t%s\n' "${files[@]}") <(git diff --no-renames --name-status "$PARENT" HEAD)
           for name in "${files[@]}"; do
             [[ -f "$name" && ! -L "$name" && "$(git ls-tree HEAD -- "$name" | cut -f1 -d' ')" == 100644 ]]
           done
           sha256sum --check --strict <<'SUMS'
           237ffa574f08daeceabc0965423d8a6938694ab1cd22c595a0c66a4b9f5dd64f  .probe/telegram/common-release.diff
-          f82ade1de9d3b26ebcf7da25217fcab41f3da4e84e3534768f98788b2a07f195  .probe/telegram/compare_layout.py
-          1573bb084ba2a3ddaf0e896f849bedc4372ef192cb167b33c0b9dedd7da31b82  .probe/telegram/gpui.patch
-          13cb01b198af6ba183bd64c75a967feb3e8ada4a4208f73f55a06fa5b291ec66  .probe/telegram/loom.patch
-          659d3e6410101c5fbff40fd7c50d550666655e73f4c025d7bfa6e036580248de  .probe/telegram/sample.py
+          25fc7287e5dd55b4a83c51750937b74068089a32347e73494a4bb24ebb4d6732  .probe/telegram/compare_layout.py
           61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f  .probe/telegram/debug-bundle/pack.py
           98b679d42ecb44d0aac0538edf87912ba3116138455e9befafafd19c11fda805  .probe/telegram/offline-run/Dockerfile
-          a1aee4d19bc139c9176fb81fd32b5b497e40dd541e7f550cf8e173da3a403129  .probe/telegram/offline-run/run.py
+          9a6c6bb607e72a4dbe0fe7490623c672c5891347c14a01ff3190b758574d4e88  .probe/telegram/offline-run/run.py
           d8f7b0b89c35050ec593bfb47e7330647cc910b9e424ffcc5d9c62948db7b583  .probe/telegram/sample-export/check.py
-          a1531c9821b4eac95a2ae03a4c73218d614e1fa8815b0be13fb52dfcb9a9c2de  .probe/telegram/sample-input/driver.py
-          81498093c73b3fab64412f159577e84c0915f361c750e49ec9f332070f78255c  .probe/telegram/sample-input/observer.py
+          17e397f94d7162defff125fcc38d1186a5efa285a0a98262114014ba3345fa3e  .probe/telegram/sample-input/driver.py
+          777407b27352a9b049566d84abdbde2792f9ca5da5c05decacf1a549391a20bf  .probe/telegram/sample-input/observer.py
           4bd8d969dc2c4c93939598622f8f8fc7ac6ebf19653effdefbf70da2362fbf30  .probe/telegram/sway-final/.probe/wayland-sway/keyboard.c
           SUMS
           python3 -I -B -c 'import runpy; runpy.run_path(".probe/telegram/compare_layout.py")["source_checks"]()'
@@ -187,7 +184,7 @@ jobs:
           test -s rust/window/Cargo.toml
           df -h .
 
-      - name: Verify the sample marker and all five counter sources before building the app
+      - name: Verify the offline account callback and build Telegram
         id: build
         shell: bash
         env:
@@ -212,8 +209,3 @@ jobs:
           path: |
             ${{ runner.temp }}/tg3576-verified/A.png
             ${{ runner.temp }}/tg3576-verified/B.png
-
-      - name: Count frame causes on X11 with the same Telegram executable
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: bash
-        run: python3 -I -B -X utf8 -u driver/.probe/telegram/compare_layout.py x11
