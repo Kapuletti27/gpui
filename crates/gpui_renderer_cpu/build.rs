@@ -42,6 +42,12 @@ fn main() {
                 atlas.contains("pub enum AtlasChanges") && atlas.contains("pub fn tile_filter(")
             },
     );
+    capability(
+        "gpui_scroll_damage",
+        scene.contains("mod damage;")
+            && source("scene/damage").contains("pub fn advance_for_scroll(")
+            && source("scene/damage").contains("pub fn batches_for_redraw"),
+    );
     capability("gpui_corner_curve", scene.contains("pub enum CornerCurve"));
     capability(
         "gpui_custom_passes",

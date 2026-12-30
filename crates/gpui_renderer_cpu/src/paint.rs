@@ -310,8 +310,10 @@ impl VariedPaint<'_> {
                 period,
                 threshold,
             } => {
+                // Cached rows slide along a diagonal. Add the pixel coordinates
+                // first so clipping the strip cannot change the rounding.
                 let along =
-                    (center_x - origin[0] + center_y - origin[1]) * std::f32::consts::FRAC_1_SQRT_2;
+                    (center_x + center_y - origin[0] - origin[1]) * std::f32::consts::FRAC_1_SQRT_2;
                 let pattern = along % period;
                 let distance = pattern.min(period - pattern) - threshold;
                 [b, g, r, alpha * (0.5 - distance).clamp(0.0, 1.0)]
@@ -376,6 +378,31 @@ impl VariedPaint<'_> {
 mod tests {
     use super::*;
     use gpui::{black, linear_color_stop, linear_gradient, point, size, white};
+
+    #[test]
+    fn clipping_a_slash_pattern_preserves_the_last_row() {
+        let bounds = Bounds {
+            origin: point(0.33.into(), 0.33.into()),
+            size: size(8.0.into(), 256.0.into()),
+        };
+        let background = gpui::pattern_slash(white(), 2.0, 2.0);
+        let draw = |top| {
+            let area = DamageRegion {
+                left: 0,
+                top,
+                right: 8,
+                bottom: 256,
+            };
+            let mut strips = Strips::default();
+            let mut ramps = Ramps::default();
+            let mut paint =
+                BackgroundPaint::new(&background, &bounds, area, &mut strips, &mut ramps);
+            let mut pixels = [0; 8];
+            paint.fill(&mut pixels, 0, 255);
+            pixels
+        };
+        assert_eq!(draw(3), draw(255));
+    }
 
     #[test]
     fn rows_are_computed_once_for_the_last_backgrounds() {

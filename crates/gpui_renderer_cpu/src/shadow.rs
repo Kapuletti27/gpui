@@ -6,7 +6,7 @@ use gpui::Shadow;
 
 use crate::{
     Canvas,
-    blend::{self, Channels, Color, Layer, Layers, Wash, upper_half},
+    blend::{self, Channels, Color, Layer, Layers, upper_half},
     cache::{Cache, Key},
     corner::{Cover, StraightEdges},
     paint::BackgroundPaint,
@@ -213,7 +213,6 @@ fn weaken(
 
 /// The color of a shadow, ready to be blended.
 struct Ink {
-    color: Color,
     channels: Channels,
     /// The weight of the full strength.
     weight: u16,
@@ -222,7 +221,6 @@ struct Ink {
 impl Ink {
     fn new(color: Color) -> Self {
         Self {
-            color,
             channels: blend::channels(color),
             weight: blend::weight(color[3]),
         }
@@ -625,30 +623,27 @@ impl BlurredRow<'_> {
         } else {
             right_strengths.first().copied()
         };
-        let mut fill = |columns: Range<i32>, wash: &Wash| {
+        // The clip may leave just one half of a row. Match the rounding
+        // used for the mask and the other half when both are visible.
+        let mut fill = |columns: Range<i32>, strength| {
             if !columns.is_empty() {
-                wash.blend(&mut canvas.pixels_from(columns.start, y)[..columns.len()]);
+                let layer = Layer::weighted(ink.channels, upper_half(strength, ink.weight));
+                let row = &mut canvas.pixels_from(columns.start, y)[..columns.len()];
+                blend::blend_uniform_layer(row, layer);
             }
         };
         let [on_left, on_right] = alike;
-        match (last, first) {
-            (Some(last), Some(first)) if last != first => {
-                for (columns, strength) in [(on_left, last), (on_right, first)] {
-                    let layer = Layer::weighted(ink.channels, upper_half(strength, ink.weight));
-                    fill(columns, &Wash::Translucent(layer));
-                }
+        if let (Some(a), Some(b)) = (last, first)
+            && gap.is_empty()
+            && a == b
+        {
+            fill(on_left.start..on_right.end, a);
+        } else {
+            if let Some(strength) = last {
+                fill(on_left, strength);
             }
-            _ => {
-                let strength = last.or(first).unwrap_or_default();
-                let [b, g, r, alpha] = ink.color;
-                let alpha = f32::from(strength) / f32::from(u16::MAX) * alpha;
-                let wash = Wash::new([b, g, r, alpha]);
-                if gap.is_empty() {
-                    fill(on_left.start..on_right.end, &wash);
-                } else {
-                    fill(on_left, &wash);
-                    fill(on_right, &wash);
-                }
+            if let Some(strength) = first {
+                fill(on_right, strength);
             }
         }
     }
@@ -1197,6 +1192,15 @@ mod tests {
 
     #[test]
     fn rows_look_like_a_mask_of_their_strengths() {
+        check_shadow_rows(|| vec![0xff80_4020; 100 * 100]);
+    }
+
+    #[test]
+    fn clipping_a_shadow_keeps_the_mask_rounding_at_each_opacity() {
+        check_shadow_rows(|| (0_u32..10_000).map(|i| (i % 256) * 0x0101_0101).collect());
+    }
+
+    fn check_shadow_rows(background: impl Fn() -> Vec<u32>) {
         let color = [0.2, 0.4, 0.6, 0.8];
         // All corners differ. Two of them bend further than up to the middle.
         let place = |radius: f32, column, row, is_right, is_kept: bool| {
@@ -1247,14 +1251,14 @@ mod tests {
                 };
                 let strengths = &mut vec![0_u16; (right - left) as usize];
                 let [shown, computed] = [0, 1].map(|index| {
-                    let mut pixels = vec![0xff80_4020_u32; 100 * 100];
+                    let mut pixels = background();
                     let canvas = &mut Canvas::new(&mut pixels, 100, 100);
                     let sides = &mut Default::default();
                     blurred[index].fill(color, strengths, sides, canvas, area, hidden);
                     pixels
                 });
                 assert!(computed == shown, "columns {left} to {right} differ");
-                let mut masked = vec![0xff80_4020_u32; 100 * 100];
+                let mut masked = background();
                 let canvas = &mut Canvas::new(&mut masked, 100, 100);
                 for y in 0..100 {
                     blurred[0].write_row(y, &area, strengths);
@@ -1264,11 +1268,8 @@ mod tests {
                     let (x, y) = (index as i32 % 100, index as i32 / 100);
                     let is_hidden = (hidden.left..hidden.right).contains(&x)
                         && (hidden.top..hidden.bottom).contains(&y);
-                    let mut channels = shown.to_le_bytes().into_iter().zip(masked.to_le_bytes());
-                    // Where many pixels have the same strength, the color can be rounded otherwise.
-                    let is_close = channels.all(|(shown, masked)| shown.abs_diff(masked) <= 1);
                     assert!(
-                        is_hidden || is_close,
+                        is_hidden || shown == masked,
                         "pixel {x}, {y} of columns {left} to {right} without {gap:?}"
                     );
                 }

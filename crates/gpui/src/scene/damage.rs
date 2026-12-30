@@ -77,6 +77,11 @@ impl DamageRegion {
         if other.is_empty() {
             return self;
         }
+        self.union_nonempty(other)
+    }
+
+    fn union_nonempty(self, other: Self) -> Self {
+        debug_assert!(!self.is_empty() && !other.is_empty());
         Self {
             left: self.left.min(other.left),
             top: self.top.min(other.top),
@@ -163,6 +168,13 @@ impl From<DamageRegion> for Bounds<DevicePixels> {
 /// Limits both the search per changed primitive and the number of rectangles drawn.
 pub const MAX_DAMAGE_REGIONS: usize = 8;
 
+/// Software pays for each pixel. On a GPU each extra region can cost another draw.
+#[derive(Clone, Copy)]
+enum MergeCost {
+    Pixels,
+    DrawCalls,
+}
+
 /// The part of a frame to redraw.
 #[derive(Clone, Debug, Default)]
 pub struct Damage {
@@ -246,6 +258,10 @@ impl Damage {
     }
 
     fn add(&mut self, region: DamageRegion) {
+        self.add_with(region, |_| true);
+    }
+
+    fn add_with(&mut self, region: DamageRegion, mut allow_wide_merge: impl FnMut(&Self) -> bool) {
         if region.is_empty() {
             return;
         }
@@ -256,8 +272,13 @@ impl Damage {
         self.bounds = self.bounds.union(region);
         for index in 0..self.count {
             let prior = self.regions[index];
-            let joined = prior.union(region);
-            if joined.area() <= prior.area() + region.area() * (1 + self.overflows) {
+            let joined = prior.union_nonempty(region);
+            // After an overflow the draw-call limit can join a large incoming
+            // panel to a tiny distant glyph. Software can decline that merge.
+            let extra = joined.area() - prior.area() - region.area();
+            if extra <= region.area().saturating_mul(self.overflows)
+                && (extra <= prior.area().saturating_mul(self.overflows) || allow_wide_merge(self))
+            {
                 self.regions[index] = joined;
                 // The next change is often next to this one.
                 self.regions.swap(0, index);
@@ -287,12 +308,16 @@ impl Damage {
     /// Adds a region when every slot is taken, by joining the two regions, the new one
     /// included, whose joined rectangle covers the fewest pixels outside of them.
     fn join_closest(&mut self, region: DamageRegion) {
+        // Each of the occupied slots participates in several comparisons.
+        let areas = self.regions.map(DamageRegion::area);
+        let incoming = region.area();
         let mut least = i64::MAX;
         let mut closest = (0, MAX_DAMAGE_REGIONS);
         for (index, first) in self.regions.iter().enumerate() {
             for other in index + 1..=MAX_DAMAGE_REGIONS {
                 let second = *self.regions.get(other).unwrap_or(&region);
-                let extra = first.union(second).area() - first.area() - second.area();
+                let second_area = *areas.get(other).unwrap_or(&incoming);
+                let extra = first.union_nonempty(second).area() - areas[index] - second_area;
                 if extra < least {
                     least = extra;
                     closest = (index, other);
@@ -623,6 +648,31 @@ impl DamageScratch {
     }
 }
 
+// On the CPU we can afford another region if it saves enough pixels.
+// Keep the original grouping too. A later change may make it cheaper again.
+#[derive(Clone, Default)]
+struct FrameChange {
+    normal: Damage,
+    fine: Option<Damage>,
+}
+
+impl FrameChange {
+    fn add(&mut self, region: DamageRegion, cost: MergeCost) {
+        // Follow a single path up to the first merge on which the rules disagree.
+        if matches!(cost, MergeCost::Pixels) && self.fine.is_none() && self.normal.overflows > 0 {
+            self.normal.add_with(region, |prior| {
+                self.fine = Some(prior.clone());
+                true
+            });
+        } else {
+            self.normal.add(region);
+        }
+        if let Some(fine) = &mut self.fine {
+            fine.add_with(region, |_| false);
+        }
+    }
+}
+
 /// Finds the part of the render target that differs from what it already holds.
 ///
 /// Meant for renderers that draw on the processor. With a GPU, finding the changes takes more
@@ -640,7 +690,7 @@ pub struct FrameDamage {
     last_effects: Vec<RecordedEffect>,
     /// What changed in each of the latest frames, one per buffer of the swap chain.
     /// The buffer about to be drawn into was last drawn that many frames ago.
-    recent: VecDeque<Damage>,
+    recent: VecDeque<FrameChange>,
 }
 
 struct RecordedEffect {
@@ -705,7 +755,8 @@ impl FrameDamage {
             || !atlas.is_empty()
             || self.effect_environment != scene.effect_environment;
         self.effect_environment = scene.effect_environment;
-        let mut damage = self.advance_frame(scene, atlas, target, buffer_count);
+        let mut damage =
+            self.advance_frame(scene, atlas, target, buffer_count, MergeCost::DrawCalls);
         let filters = if self.target.is_some() && scene.has_cacheable_filters() {
             self.plan_filters(scene, target)
         } else {
@@ -718,8 +769,11 @@ impl FrameDamage {
             && scene.has_effects()
             && let Some(last) = self.recent.back_mut()
         {
-            last.filtered.clone_from(&damage.filtered);
-            *last = last.over_effects(scene, [target.width, target.height], true);
+            last.normal.filtered.clone_from(&damage.filtered);
+            last.normal = last
+                .normal
+                .over_effects(scene, [target.width, target.height], true);
+            last.fine = None;
         }
         damage
     }
@@ -867,10 +921,65 @@ impl FrameDamage {
         target: FrameTarget,
         buffer_count: usize,
     ) -> Damage {
-        let damage = self.advance_frame(scene, atlas, target, buffer_count);
+        let (normal, fine) = self.advance_for_scroll(scene, atlas, target, buffer_count);
+        fine.unwrap_or(normal)
+    }
+
+    /// Keeps the original grouping available for scroll detection. A large
+    /// rectangle can be cheaper to move than several small ones are to paint.
+    #[doc(hidden)]
+    pub fn advance_for_scroll(
+        &mut self,
+        scene: &Scene,
+        atlas: &AtlasChanges,
+        target: FrameTarget,
+        buffer_count: usize,
+    ) -> (Damage, Option<Damage>) {
+        let redraw = self.advance_frame(scene, atlas, target, buffer_count, MergeCost::Pixels);
         self.finish_batches();
         self.scratch.kept_images.clear_and_trim();
-        damage
+        if redraw.overflows > 0 || self.recent.iter().any(|frame| frame.fine.is_some()) {
+            let mut fine = Damage::default();
+            for frame in &self.recent {
+                for &region in frame.fine.as_ref().unwrap_or(&frame.normal).regions() {
+                    fine.add_with(region, |_| false);
+                }
+            }
+            // Separating overlaps can itself join two regions. Compare the
+            // area we will actually paint after combining the buffer history.
+            let area = |d: &Damage| d.separate_regions().iter().map(|r| r.area()).sum::<i64>();
+            if fine.regions() != redraw.regions() && area(&fine) < area(&redraw) {
+                return (redraw, Some(fine));
+            }
+        }
+        (redraw, None)
+    }
+
+    /// Trims the ends of glyph runs for a small repaint. Pass the same scene
+    /// as in the last call to `advance_for_scroll` so the measured bounds,
+    /// including transforms and masks, are still in paint order.
+    #[doc(hidden)]
+    pub fn batches_for_redraw<'a>(
+        &'a self,
+        scene: &'a Scene,
+        clip: DamageRegion,
+    ) -> impl Iterator<Item = PrimitiveBatch> + 'a {
+        let mut start = 0;
+        scene.batches().filter_map(move |mut batch| {
+            let offset = start;
+            start += batch_len(&batch);
+            if let PrimitiveBatch::MonochromeSprites { range, .. }
+            | PrimitiveBatch::SubpixelSprites { range, .. } = &mut batch
+                // Scenes with outside content have no stored measurements.
+                && let Some(run) = self.painted.get(offset..start)
+            {
+                let touches = |glyph: &Painted| !glyph.region.intersect(clip).is_empty();
+                let first = run.iter().position(touches)?;
+                let last = run.iter().rposition(touches)?;
+                *range = range.start + first..range.start + last + 1;
+            }
+            Some(batch)
+        })
     }
 
     fn advance_frame(
@@ -879,6 +988,7 @@ impl FrameDamage {
         atlas: &AtlasChanges,
         target: FrameTarget,
         buffer_count: usize,
+        cost: MergeCost,
     ) -> Damage {
         let whole = DamageRegion {
             left: 0,
@@ -917,16 +1027,30 @@ impl FrameDamage {
             self.recent.clear();
             self.recent.resize(
                 buffer_count,
-                Damage {
-                    bounds: whole,
-                    ..Damage::default()
+                FrameChange {
+                    normal: Damage {
+                        bounds: whole,
+                        ..Damage::default()
+                    },
+                    fine: None,
                 },
             );
         } else {
-            let mut changed = Damage::default();
+            let mut changed = FrameChange::default();
             match atlas {
                 AtlasChanges::Tiles(_) => {
-                    let mut add = |region: DamageRegion| changed.add(region.intersect(whole));
+                    // A changed panel usually comes before all the glyphs it contains.
+                    // Skip them only where both groupings would keep their first slot.
+                    let mut covered = DamageRegion::default();
+                    let mut add = |region: DamageRegion| {
+                        if covered.intersect(region) != region {
+                            changed.add(region.intersect(whole), cost);
+                            covered = changed.normal.regions()[0];
+                            if let Some(fine) = &changed.fine {
+                                covered = covered.intersect(fine.regions()[0]);
+                            }
+                        }
+                    };
                     changed_primitives_with_scratch(
                         &self.painted,
                         &mut self.scratch,
@@ -937,10 +1061,16 @@ impl FrameDamage {
                 }
                 AtlasChanges::Everything => {
                     measure_primitives(&self.painted, &mut self.scratch.next_painted, measure);
-                    changed.add(whole);
+                    changed.add(whole, cost);
                 }
             }
-            changed.join_dense();
+            changed.normal.join_dense();
+            if let Some(fine) = &mut changed.fine {
+                fine.join_dense();
+                if fine.regions() == changed.normal.regions() {
+                    changed.fine = None;
+                }
+            }
             self.recent.push_back(changed);
             while self.recent.len() > buffer_count {
                 self.recent.pop_front();
@@ -956,7 +1086,7 @@ impl FrameDamage {
         self.effect_images.keep(scene);
         let mut redraw = Damage::default();
         for frame in &self.recent {
-            for &region in frame.regions() {
+            for &region in frame.normal.regions() {
                 redraw.add(region);
             }
         }
@@ -2709,6 +2839,52 @@ mod tests {
     }
 
     #[test]
+    fn a_small_redraw_keeps_the_glyphs_that_reach_it() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(5., 70.));
+        for x in [0., 24., 48., 72.] {
+            scene.insert_primitive(monochrome_sprite(x, 0.));
+        }
+        for x in [0., 24., 48., 72.] {
+            scene.insert_primitive(subpixel_sprite(x, 20.));
+        }
+        let mut moved = monochrome_sprite(16., 40.);
+        moved.transformation =
+            TransformationMatrix::unit().translate(point(ScaledPixels(32.), ScaledPixels(0.)));
+        moved.tile.texture_id.index = 1;
+        moved.content_mask.bounds.size.width = ScaledPixels(50.);
+        scene.insert_primitive(moved);
+        scene.finish();
+        let mut damage = FrameDamage::default();
+        let selected = |damage: &FrameDamage, clip| {
+            let mut glyphs = Vec::new();
+            let mut quads = 0;
+            for batch in damage.batches_for_redraw(&scene, clip) {
+                match batch {
+                    PrimitiveBatch::MonochromeSprites { range, .. } => {
+                        glyphs.extend(range.map(|i| (false, i)));
+                    }
+                    PrimitiveBatch::SubpixelSprites { range, .. } => {
+                        glyphs.extend(range.map(|i| (true, i)));
+                    }
+                    PrimitiveBatch::Quads(range) => quads += range.len(),
+                    _ => unreachable!(),
+                }
+            }
+            assert_eq!(quads, 1);
+            glyphs.sort_unstable();
+            glyphs
+        };
+        let part = region(47, 0, 48, 52);
+        assert_eq!(selected(&damage, part).len(), 9);
+        damage.advance_for_scroll(&scene, &AtlasChanges::default(), TARGET, 1);
+        assert_eq!(selected(&damage, part), [(false, 2), (false, 4), (true, 2)]);
+        assert!(selected(&damage, region(46, 0, 47, 52)).is_empty());
+        damage.reset();
+        assert_eq!(selected(&damage, part).len(), 9);
+    }
+
+    #[test]
     fn sprite_keys_depend_on_all_that_is_drawn() {
         let monochrome = monochrome_sprite(3., 5.);
         let subpixel = subpixel_sprite(3., 5.);
@@ -3016,6 +3192,91 @@ mod tests {
             scattered.sparse_regions().map(<[_]>::len),
             Some(MAX_DAMAGE_REGIONS)
         );
+    }
+
+    #[test]
+    fn a_popup_and_a_line_of_text_leave_the_gap_between_them_alone() {
+        let target = FrameTarget {
+            width: 320,
+            height: 412,
+            ..TARGET
+        };
+        // The line exhausts the eight slots before the popup arrives.
+        let mut scene = Scene::default();
+        for i in 0..10 {
+            scene.insert_primitive(quad(1.0 + 32.0 * i as f32, 401.0));
+        }
+        let mut popup = quad(1.0, 1.0);
+        popup.bounds.size = crate::size(318.0.into(), 158.0.into());
+        popup.content_mask.bounds = popup.bounds;
+        scene.insert_primitive(popup);
+        scene.finish();
+        let empty = Scene::default();
+        let atlas = AtlasChanges::default();
+        let gap = region(0, 160, 320, 400);
+        for age in 1..=3 {
+            let mut software = FrameDamage::default();
+            let mut gpu = FrameDamage::default();
+            let mut pool = crate::EffectTexturePool::<crate::EffectTexture, u32>::default();
+            for _ in 0..age {
+                software.advance(&empty, &atlas, target, age);
+                gpu.advance_with_effects(&empty, &atlas, target, age, &mut pool);
+            }
+            for _ in 0..age {
+                let cpu = software.advance(&scene, &atlas, target, age);
+                let parts = cpu.separate_regions();
+                assert!(parts.contains(&region(0, 0, 320, 160)), "{parts:?}");
+                assert!(parts.iter().all(|part| part.intersect(gap).is_empty()));
+                assert!(parts.iter().any(|part| part.bottom == 412));
+
+                let draws = gpu.advance_with_effects(&scene, &atlas, target, age, &mut pool);
+                assert_eq!(draws.bounds, cpu.bounds);
+                assert_eq!(draws.regions().len(), 1);
+            }
+            assert!(
+                software
+                    .advance(&scene, &atlas, target, age)
+                    .bounds
+                    .is_empty()
+            );
+            assert!(
+                gpu.advance_with_effects(&scene, &atlas, target, age, &mut pool)
+                    .bounds
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn merging_a_bar_with_a_row_can_leave_the_other_rows_alone() {
+        let target = FrameTarget {
+            width: 144,
+            height: 108,
+            ..TARGET
+        };
+        // Nine 12-by-12 changes including the antialiasing margin fill the
+        // slots. A bar touches the bottom row. Deferring that merge instead
+        // joins the first column, then the bar, then the entire grid.
+        let mut grid: Vec<_> = (0..9)
+            .map(|i| quad(1.0 + (i % 3) as f32 * 60.0, 1.0 + (i / 3) as f32 * 48.0))
+            .collect();
+        let mut bar = quad(1.0, 85.0);
+        bar.bounds.size.width = 142.0.into();
+        bar.content_mask.bounds = bar.bounds;
+        grid.push(bar);
+        for age in 1..=3 {
+            let mut history = FrameDamage::default();
+            for _ in 0..age {
+                advance(&mut history, &[], target, age);
+            }
+            for _ in 0..age {
+                let damage = redraw(&mut history, &grid, target, age);
+                let parts = damage.separate_regions();
+                assert!(parts.contains(&region(0, 84, 144, 108)), "{parts:?}");
+                assert!(parts.iter().map(|r| r.area()).sum::<i64>() <= 33 * 12 * 12);
+            }
+            assert!(advance(&mut history, &grid, target, age).is_empty());
+        }
     }
 
     #[test]
@@ -3770,6 +4031,22 @@ mod tests {
         assert!(!dmg_fourth.bounds.is_empty());
         assert!(dmg_fourth.bounds.left >= 190);
         assert_eq!(hits_fourth, vec![true, false]);
+
+        // Software also compares canonical image identities, but doesn't plan filters.
+        let mut software = FrameDamage::default();
+        let atlas = AtlasChanges::default();
+        for (scene, changed) in [
+            (&first, true),
+            (&second, false),
+            (&third, true),
+            (&fourth, true),
+        ] {
+            let (normal, fine) = software.advance_for_scroll(scene, &atlas, target, 1);
+            assert_eq!(!fine.unwrap_or(normal).bounds.is_empty(), changed);
+            for image in &images_a {
+                assert!(software.scratch.kept_images.get(image).is_none());
+            }
+        }
 
         let mut too_many_filters = Scene::default();
         for i in 0..=MAX_FILTERS_TO_SCAN {

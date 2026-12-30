@@ -383,33 +383,33 @@ impl CpuSurface for WaylandCpuSurface {
             return Ok(false);
         };
 
-        if self.presented.is_none() {
-            renderer.forget();
-        }
-        let pending = std::mem::take(&mut self.buffers[slot].pending);
-        let canvas = Canvas::new(
-            self.buffers[slot].memory.pixels(),
-            size.width.into(),
-            size.height.into(),
-        );
-        let changed = renderer.draw(scene, canvas, 1);
-        if let Some(latest) = self.presented
-            && latest != slot
-        {
-            let (previous, next): (&Buffer, &mut Buffer) = if latest < slot {
+        // A busy buffer may still be read. Only the released slot is writable.
+        let (next, source) = match self.presented {
+            Some(last) if last < slot => {
                 let (before, after) = self.buffers.split_at_mut(slot);
-                (&before[latest], &mut after[0])
-            } else {
-                let (before, after) = self.buffers.split_at_mut(latest);
-                (&after[0], &mut before[slot])
-            };
-            copy_unpainted_rows(
-                previous.memory.read_pixels(),
-                next.memory.pixels(),
-                size.width.into(),
-                &pending,
-                &changed,
-            );
+                (&mut after[0], Some(before[last].memory.read_pixels()))
+            }
+            Some(last) if last > slot => {
+                let (before, after) = self.buffers.split_at_mut(last);
+                (&mut before[slot], Some(after[0].memory.read_pixels()))
+            }
+            _ => (&mut self.buffers[slot], None),
+        };
+        let pending = std::mem::take(&mut next.pending);
+        let pixels = next.memory.pixels();
+        let width = size.width.into();
+        let canvas = Canvas::new(pixels, width, size.height.into());
+        let canvas = match source {
+            Some(last) => canvas.with_last_frame_from(last),
+            None if self.presented.is_some() => canvas.with_last_frame(),
+            None => {
+                renderer.forget();
+                canvas
+            }
+        };
+        let changed = renderer.draw(scene, canvas, 1);
+        if let Some(last) = source {
+            copy_unpainted_rows(last, pixels, width, &pending, &changed);
         }
         for region in changed.iter().copied() {
             let bounds = Bounds::from(region);
@@ -576,6 +576,10 @@ mod tests {
                     ..Default::default()
                 });
             }
+            self.draw_scene(scene)
+        }
+
+        fn draw_scene(&mut self, mut scene: Scene) -> bool {
             scene.finish();
 
             let drawn = self.leaves_busy_buffers_alone(|this| {
@@ -790,6 +794,72 @@ mod tests {
         assert!(!availability.available());
         availability.released();
         assert!(availability.available());
+    }
+
+    #[test]
+    fn a_released_buffer_scrolls_from_the_last_submission() -> anyhow::Result<()> {
+        use gpui::{
+            AtlasKey, MonochromeSprite, PlatformAtlas as _, RenderSvgParams, TransformationMatrix,
+        };
+
+        let client = TestClient::connect();
+        let mut window = TestWindow::new(&client);
+        window.configure(500, 384, false);
+        let tile = |renderer: &CpuRenderer| {
+            let size = size(DevicePixels(8), DevicePixels(12));
+            let key = AtlasKey::Svg(RenderSvgParams {
+                path: "letter.svg".into(),
+                size,
+            });
+            renderer
+                .sprite_atlas()
+                .get_or_insert_with(key, &mut || Ok(Some((size, vec![255; 8 * 12].into()))))
+        };
+        let letter = tile(&window.renderer)?.context("no tile")?;
+        assert_eq!(tile(&window.expected.0)?, Some(letter));
+
+        // Move the text in both directions. Release the oldest, newest and
+        // middle buffers in turn while the compositor still reads the others.
+        for (slot, top) in [
+            (None, 0.),
+            (None, 9.),
+            (None, 3.),
+            (Some(0), 12.),
+            (Some(0), 5.),
+            (Some(1), 10.),
+            (Some(2), 0.),
+        ] {
+            if let Some(slot) = slot {
+                window.release(&client, slot);
+            }
+            let mut scene = Scene::default();
+            let bounds = |x: f32, y: f32, w: f32, h: f32| {
+                Bounds::new(point(x, y), size(w, h)).map(Into::into)
+            };
+            let content_mask = ContentMask {
+                bounds: bounds(0., 0., 500., 384.),
+            };
+            scene.insert_primitive(Quad {
+                bounds: bounds(5., 8. + top, 490., 300.),
+                content_mask,
+                background: gpui::white().into(),
+                ..Default::default()
+            });
+            scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                animation: Default::default(),
+                tile: letter,
+                bounds: bounds(32., 51. + top, 8., 12.),
+                content_mask,
+                color: gpui::black(),
+                transformation: TransformationMatrix::unit(),
+            });
+            window.expected.0.forget();
+            window.expected.1.fill(0x1234_abcd);
+            assert!(window.draw_scene(scene));
+        }
+        window.close(&client);
+        Ok(())
     }
 
     #[test]

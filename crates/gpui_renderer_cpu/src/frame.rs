@@ -330,8 +330,15 @@ fn quad_may_cover(quad: &Quad) -> bool {
 
 impl<'a> Batches<'a> {
     pub(crate) fn new(scene: &'a Scene) -> Self {
+        Self::from_batches(scene, scene.batches())
+    }
+
+    pub(crate) fn from_batches(
+        scene: &'a Scene,
+        selected: impl Iterator<Item = PrimitiveBatch>,
+    ) -> Self {
         let mut batches = Self::default();
-        for batch in scene.batches() {
+        for batch in selected {
             match batch {
                 PrimitiveBatch::Shadows(range) => {
                     let shadows = &scene.shadows[range];

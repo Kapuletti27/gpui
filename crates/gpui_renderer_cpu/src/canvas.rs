@@ -1,6 +1,14 @@
 use crate::DamageRegion;
 use gpui::{DevicePixels, Size, size};
 
+#[cfg(gpui_frame_damage)]
+#[derive(Clone, Copy)]
+enum LastFrame<'a> {
+    Missing,
+    Here,
+    Elsewhere(&'a [u32]),
+}
+
 /// The memory a frame is drawn into.
 ///
 /// Every pixel is one `0xAARRGGBB` value with premultiplied color, which is what X11 and Wayland
@@ -13,9 +21,9 @@ pub struct Canvas<'a> {
     top: usize,
     /// The columns and rows to draw.
     limit: DamageRegion,
-    /// Whether the pixels are those of the last frame.
+    /// Where to find the pixels of the last frame when something scrolls.
     #[cfg(gpui_frame_damage)]
-    pub(crate) shows_last_frame: bool,
+    last_frame: LastFrame<'a>,
 }
 
 /// All columns of `height` rows from `top` on.
@@ -45,7 +53,7 @@ impl<'a> Canvas<'a> {
             top: 0,
             limit: limit(width, 0, height),
             #[cfg(gpui_frame_damage)]
-            shows_last_frame: false,
+            last_frame: LastFrame::Missing,
         }
     }
 
@@ -55,15 +63,44 @@ impl<'a> Canvas<'a> {
     pub fn with_last_frame(mut self) -> Self {
         #[cfg(gpui_frame_damage)]
         {
-            self.shows_last_frame = true;
+            self.last_frame = LastFrame::Here;
         }
         self
+    }
+
+    /// Lets the Wayland backend scroll from a busy buffer of the same dimensions.
+    ///
+    /// Draw with age 1, then copy any stale pixels outside the returned regions
+    /// from the same buffer. Panics if the number of pixels differs.
+    #[doc(hidden)]
+    #[cfg_attr(not(gpui_frame_damage), expect(unused_mut))]
+    pub fn with_last_frame_from(mut self, pixels: &'a [u32]) -> Self {
+        assert_eq!(pixels.len(), self.pixels.len(), "wrong frame size");
+        #[cfg(gpui_frame_damage)]
+        {
+            self.last_frame = LastFrame::Elsewhere(pixels);
+        }
+        self
+    }
+
+    #[cfg(gpui_frame_damage)]
+    pub(crate) fn has_last_frame(&self) -> bool {
+        !matches!(self.last_frame, LastFrame::Missing)
     }
 
     /// Moves pixels down by `by` rows, or up if that is negative, so that they fill `to`.
     #[cfg(gpui_frame_damage)]
     pub(crate) fn scroll(&mut self, to: DamageRegion, by: i32) {
         let columns = to.left as usize..to.right as usize;
+        if let LastFrame::Elsewhere(source) = self.last_frame {
+            for row in to.top..to.bottom {
+                let src = (row - by) as usize * self.width + columns.start;
+                let dst = row as usize * self.width + columns.start;
+                self.pixels[dst..dst + columns.len()]
+                    .copy_from_slice(&source[src..src + columns.len()]);
+            }
+            return;
+        }
         let mut copy = |row: i32| {
             let from = (row - by) as usize * self.width;
             let to = row as usize * self.width + columns.start;
@@ -92,7 +129,7 @@ impl<'a> Canvas<'a> {
                     top,
                     limit: limit(width, top, height),
                     #[cfg(gpui_frame_damage)]
-                    shows_last_frame: false,
+                    last_frame: LastFrame::Missing,
                 }
             })
     }
