@@ -58,9 +58,13 @@ impl Search {
         scene: &Scene,
         changes: &AtlasChanges,
         regions: &[DamageRegion],
+        split: bool,
     ) -> Option<Scroll> {
         let region = *regions.iter().max_by_key(|region| region.area())?;
-        if region.area() < LARGE.max(SPARSE * scene.len() as i64)
+        // In a split frame enough changed pixels already justified waking
+        // the other painters. The parts alone can be cheaper to move.
+        if (!split && region.area() < LARGE)
+            || region.area() < SPARSE * scene.len() as i64
             || matches!(changes, AtlasChanges::Everything)
             || has_wallpaper(scene, region)
         {

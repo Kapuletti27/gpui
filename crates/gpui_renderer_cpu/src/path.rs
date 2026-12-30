@@ -1339,11 +1339,18 @@ fn blend_covered(
             first += full;
             continue;
         }
-        let cov = blend::four_or_fewer(&coverage[first..]);
+        // Render every fully covered pixel with fill. A clipped row may start
+        // partway through this group, and cover rounds gradients differently.
+        let group = &coverage[first..(first + 4).min(len)];
+        let partial = group
+            .iter()
+            .position(|&value| value >= 1.0)
+            .unwrap_or(group.len());
+        let cov = blend::four_or_fewer(&group[..partial]);
         if abs_bits_or_4(cov) != 0 {
             with_four(row, first, |pixels| paint.cover(pixels, x, y, &cov));
         }
-        first += 4;
+        first += partial;
     }
 }
 
@@ -1895,6 +1902,37 @@ mod tests {
                 let expected = coverage(winding, [expected_lc[x], expected_uc[x]], false);
                 assert_eq!(covered[x], expected, "pixel {x}");
             }
+        }
+    }
+
+    #[test]
+    fn clipping_a_gradient_path_keeps_full_pixels_next_to_an_edge() {
+        use gpui::{linear_color_stop, linear_gradient, point, size};
+
+        let area = DamageRegion {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 48,
+        };
+        let bounds = Bounds::new(
+            point(ScaledPixels(0.0), ScaledPixels(0.0)),
+            size(ScaledPixels(48.0), ScaledPixels(48.0)),
+        );
+        let bg = linear_gradient(
+            40.0,
+            linear_color_stop(gpui::hsla(0.87, 0.5, 0.875, 0.3), 0.2),
+            linear_color_stop(gpui::hsla(0.53, 0.75, 0.5, 0.3), 1.0),
+        );
+        let mut strips = Strips::default();
+        let mut ramps = Ramps::default();
+        let mut paint = BackgroundPaint::new(&bg, &bounds, area, &mut strips, &mut ramps);
+        for y in 0..area.bottom {
+            let mut row = [0x5858_534a; 4];
+            let mut clipped = [0x5858_534a; 3];
+            blend_covered(&mut row, &[0.5, 1.0, 1.0, 1.0], &mut paint, 10, y);
+            blend_covered(&mut clipped, &[1.0; 3], &mut paint, 11, y);
+            assert_eq!(&row[1..], &clipped, "row {y}");
         }
     }
 

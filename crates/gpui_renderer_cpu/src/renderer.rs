@@ -30,6 +30,8 @@ pub struct CpuRenderer {
     shown: Option<PaintedFrame>,
     #[cfg(gpui_frame_damage)]
     pub(crate) search: scroll::Search,
+    #[cfg(gpui_frame_damage)]
+    split_search: scroll::Search,
     is_bgr: bool,
     /// Keeps the caller's painter and reusable helper threads for large frames.
     workers: Workers,
@@ -68,6 +70,7 @@ impl CpuRenderer {
             self.damage.reset();
             self.shown = None;
             self.search = Default::default();
+            self.split_search = Default::default();
         }
         #[cfg(not(gpui_frame_damage))]
         {
@@ -136,14 +139,54 @@ impl CpuRenderer {
                 clear_color: [0.0; 4],
             };
             let changes = self.atlas.take_changes();
-            let damage = self.damage.advance(scene, &changes, target, age);
-            let regions = damage.separate_regions();
+            #[cfg(gpui_scroll_damage)]
+            let (damage, fine) = self.damage.advance_for_scroll(scene, &changes, target, age);
+            #[cfg(not(gpui_scroll_damage))]
+            let (damage, fine) = (
+                self.damage.advance(scene, &changes, target, age),
+                None::<gpui::Damage>,
+            );
+            let mut regions = damage.separate_regions();
             let plan = Plan::new(&regions);
-            if canvas.shows_last_frame
-                && plan.threads == 1
-                && let Some(last) = &self.shown
-                && let Some(scroll) = self.search.find(last, scene, &changes, &regions)
+            // Try one scroll. If splitting would prevent a search that used to
+            // work, look in the original rectangle. When only the split fits
+            // on one thread, look for movement in that smaller part instead.
+            // Keep the original workers if no movement is found. The same
+            // glyphs and images are left even when blank rows are skipped.
+            let mut remaining = fine.map(|d| d.separate_regions());
+            let mut split = false;
+            if plan.threads > 1
+                && let Some(parts) = remaining.take()
             {
+                regions = parts;
+                split = Plan::new(&regions).threads == 1;
+            }
+            let mut scroll = if canvas.shows_last_frame
+                && (plan.threads == 1 || split)
+                && let Some(last) = &self.shown
+            {
+                // A failed search in a newly split panel must not make the
+                // next ordinary scroll wait, or the other way round.
+                let search = if split {
+                    &mut self.split_search
+                } else {
+                    &mut self.search
+                };
+                search.find(last, scene, &changes, &regions, split)
+            } else {
+                None
+            };
+            if let Some(smaller) = remaining
+                && scroll.as_ref().is_none_or(|s| {
+                    let others = regions.iter().filter(|r| **r != s.region);
+                    let painted = others.chain(&s.rest).map(|r| r.area()).sum::<i64>();
+                    smaller.iter().map(|r| r.area()).sum::<i64>() < painted
+                })
+            {
+                regions = smaller;
+                scroll = None;
+            }
+            if let Some(scroll) = scroll {
                 #[cfg(test)]
                 {
                     self.scrolled_frames += 1;
@@ -416,6 +459,35 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[cfg(gpui_scroll_damage)]
+    #[test]
+    fn separating_damage_keeps_the_painters_for_the_large_panel() {
+        let frame = |top: f32| {
+            let line = (0..11).map(|i| {
+                let dot = square(1.0 + 30.0 * i as f32, 975.0 + top, 10.0);
+                quad(dot, gpui::red())
+            });
+            let panel = Bounds::new(
+                point(1.0.into(), (1.0 + top).into()),
+                size(318.0.into(), 388.0.into()),
+            );
+            scene(line.chain([quad(panel, gpui::blue())]))
+        };
+        let mut renderer = CpuRenderer::default();
+        let mut pixels = vec![0; 320 * 1020];
+        let canvas = Canvas::new(&mut pixels, 320, 1020);
+        renderer.draw(&frame(0.0), canvas, 1);
+        let painters = renderer.workers.len();
+        // Count only painters used by the second frame.
+        renderer.workers = Workers::default();
+
+        let canvas = Canvas::new(&mut pixels, 320, 1020);
+        let parts = renderer.draw(&frame(3.0), canvas, 1);
+        assert!(parts.len() > 1);
+        assert_eq!(Plan::new(&parts).threads, 1);
+        assert_eq!(renderer.workers.len(), painters);
     }
 
     #[test]

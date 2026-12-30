@@ -900,6 +900,75 @@ fn a_tile_replaced_while_scrolling_is_drawn_again() -> Result<()> {
     Ok(())
 }
 
+fn moving_panel(tiles: &Tiles, top: f32, text: f32, row: f32, height: usize) -> Scene {
+    let clip = mask(bounds(0.0, 0.0, 500.0, height as f32));
+    let mut scene = Scene::default();
+    // The dots fill the damage slots before the panel arrives.
+    for column in 0..11 {
+        let dot = bounds(1.0 + 48.0 * column as f32, row + top, 10.0, 10.0);
+        scene.insert_primitive(box_of(dot, clip, gpui::red()));
+    }
+    let panel = bounds(1.0, 1.0 + top, 498.0, 248.0);
+    scene.insert_primitive(box_of(panel, clip, gpui::white()));
+    for row in 0..11 {
+        for column in 0..28 {
+            let x = 5.0 + 17.0 * column as f32;
+            let y = 4.0 + 22.0 * row as f32 + text;
+            scene.insert_primitive(letter(tiles.letters[column % 20], x, y));
+        }
+    }
+    scene.finish();
+    scene
+}
+
+#[test]
+fn separated_rows_can_still_scroll_together() -> Result<()> {
+    let mut renderer = CpuRenderer::default();
+    let tiles = tiles(&renderer)?;
+    let mut pixels = vec![0; 500 * 604];
+    for top in [0.0, 3.0, 0.0] {
+        // The panel alone is below the scroll threshold.
+        let scene = moving_panel(&tiles, top, top, 562.0, 604);
+        let canvas = Canvas::new(&mut pixels, 500, 604).with_last_frame();
+        renderer.draw(&scene, canvas, 1);
+    }
+    assert_eq!(renderer.scrolled_frames, 2);
+    Ok(())
+}
+
+#[test]
+fn a_split_panel_scrolls_without_pausing_ordinary_scrolls() -> Result<()> {
+    let mut renderer = CpuRenderer::default();
+    let tiles = tiles(&renderer)?;
+    let mut pixels = vec![0; 500 * 792];
+    let mut full = vec![0; pixels.len()];
+    let whole = [DamageRegion {
+        left: 0,
+        top: 0,
+        right: 500,
+        bottom: 792,
+    }];
+    let plan = Plan::new(&whole);
+    // The row is now so far away that together they would use several threads.
+    // First everything moves. Twice afterwards only the boxes move.
+    for (top, text) in [(0.0, 0.0), (3.0, 3.0), (6.0, 3.0), (9.0, 3.0)] {
+        let scene = moving_panel(&tiles, top, text, 750.0, 792);
+        let canvas = Canvas::new(&mut pixels, 500, 792).with_last_frame();
+        renderer.draw(&scene, canvas, 1);
+        renderer.draw_regions(&scene, Canvas::new(&mut full, 500, 792), &whole, plan);
+        assert!(pixels == full);
+    }
+    // Older versions of GPUI keep both changes in one large region.
+    // Only a single painter can scroll that region without splitting it.
+    let can_scroll = plan.threads == 1 || cfg!(gpui_scroll_damage);
+    assert_eq!(renderer.scrolled_frames, usize::from(can_scroll));
+    if plan.threads > 1 {
+        assert_eq!(renderer.search.pause, 0);
+        assert_eq!(renderer.search.next_pause, 0);
+    }
+    Ok(())
+}
+
 #[test]
 fn frames_drawn_on_several_threads_move_no_pixels() -> Result<()> {
     for (width, height) in [(500, 500), (900, 900)] {
