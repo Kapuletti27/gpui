@@ -1,0 +1,1180 @@
+diff --git a/crates/gpui/src/scene/damage.rs b/crates/gpui/src/scene/damage.rs
+--- a/crates/gpui/src/scene/damage.rs
++++ b/crates/gpui/src/scene/damage.rs
+@@ -76,6 +76,11 @@
+         if other.is_empty() {
+             return self;
+         }
++        self.union_nonempty(other)
++    }
++
++    fn union_nonempty(self, other: Self) -> Self {
++        debug_assert!(!self.is_empty() && !other.is_empty());
+         Self {
+             left: self.left.min(other.left),
+             top: self.top.min(other.top),
+@@ -156,6 +161,13 @@
+ /// Limits both the search per changed primitive and the number of rectangles drawn.
+ pub const MAX_DAMAGE_REGIONS: usize = 8;
+ 
++/// Software pays for each pixel. On a GPU each extra region can cost another draw.
++#[derive(Clone, Copy)]
++enum MergeCost {
++    Pixels,
++    DrawCalls,
++}
++
+ /// The part of a frame to redraw.
+ #[derive(Clone, Debug, Default)]
+ pub struct Damage {
+@@ -199,6 +211,10 @@
+     }
+ 
+     fn add(&mut self, region: DamageRegion) {
++        self.add_with(region, |_| true);
++    }
++
++    fn add_with(&mut self, region: DamageRegion, mut allow_wide_merge: impl FnMut(&Self) -> bool) {
+         if region.is_empty() {
+             return;
+         }
+@@ -209,8 +225,13 @@
+         self.bounds = self.bounds.union(region);
+         for index in 0..self.count {
+             let prior = self.regions[index];
+-            let joined = prior.union(region);
+-            if joined.area() <= prior.area() + region.area() * (1 + self.overflows) {
++            let joined = prior.union_nonempty(region);
++            // After an overflow the draw-call limit can join a large incoming
++            // panel to a tiny distant glyph. Software can decline that merge.
++            let extra = joined.area() - prior.area() - region.area();
++            if extra <= region.area().saturating_mul(self.overflows)
++                && (extra <= prior.area().saturating_mul(self.overflows) || allow_wide_merge(self))
++            {
+                 self.regions[index] = joined;
+                 // The next change is often next to this one.
+                 self.regions.swap(0, index);
+@@ -240,12 +261,16 @@
+     /// Adds a region when every slot is taken, by joining the two regions, the new one
+     /// included, whose joined rectangle covers the fewest pixels outside of them.
+     fn join_closest(&mut self, region: DamageRegion) {
++        // Each of the occupied slots participates in several comparisons.
++        let areas = self.regions.map(DamageRegion::area);
++        let incoming = region.area();
+         let mut least = i64::MAX;
+         let mut closest = (0, MAX_DAMAGE_REGIONS);
+         for (index, first) in self.regions.iter().enumerate() {
+             for other in index + 1..=MAX_DAMAGE_REGIONS {
+                 let second = *self.regions.get(other).unwrap_or(&region);
+-                let extra = first.union(second).area() - first.area() - second.area();
++                let second_area = *areas.get(other).unwrap_or(&incoming);
++                let extra = first.union_nonempty(second).area() - areas[index] - second_area;
+                 if extra < least {
+                     least = extra;
+                     closest = (index, other);
+@@ -454,6 +479,31 @@
+     }
+ }
+ 
++// On the CPU we can afford another region if it saves enough pixels.
++// Keep the original grouping too. A later change may make it cheaper again.
++#[derive(Clone, Default)]
++struct FrameChange {
++    normal: Damage,
++    fine: Option<Damage>,
++}
++
++impl FrameChange {
++    fn add(&mut self, region: DamageRegion, cost: MergeCost) {
++        // Follow a single path up to the first merge on which the rules disagree.
++        if matches!(cost, MergeCost::Pixels) && self.fine.is_none() && self.normal.overflows > 0 {
++            self.normal.add_with(region, |prior| {
++                self.fine = Some(prior.clone());
++                true
++            });
++        } else {
++            self.normal.add(region);
++        }
++        if let Some(fine) = &mut self.fine {
++            fine.add_with(region, |_| false);
++        }
++    }
++}
++
+ /// Finds the part of the render target that differs from what it already holds.
+ ///
+ /// Meant for renderers that draw on the processor. With a GPU, finding the changes takes more
+@@ -470,7 +520,7 @@
+     effect_images: EffectImages,
+     /// What changed in each of the latest frames, one per buffer of the swap chain.
+     /// The buffer about to be drawn into was last drawn that many frames ago.
+-    recent: VecDeque<Damage>,
++    recent: VecDeque<FrameChange>,
+ }
+ 
+ impl FrameDamage {
+@@ -487,7 +537,8 @@
+             || !atlas.is_empty()
+             || self.effect_environment != scene.effect_environment;
+         self.effect_environment = scene.effect_environment;
+-        let mut damage = self.advance(scene, atlas, target, buffer_count);
++        let mut damage =
++            self.advance_frame(scene, atlas, target, buffer_count, MergeCost::DrawCalls);
+         let mut filters = Vec::new();
+         const MAX_EFFECTS_TO_SCAN: usize = 16;
+         if self.target.is_some()
+@@ -539,8 +590,11 @@
+             && scene.has_effects()
+             && let Some(last) = self.recent.back_mut()
+         {
+-            last.filtered.clone_from(&damage.filtered);
+-            *last = last.over_effects(scene, [target.width, target.height], true);
++            last.normal.filtered.clone_from(&damage.filtered);
++            last.normal = last
++                .normal
++                .over_effects(scene, [target.width, target.height], true);
++            last.fine = None;
+         }
+         damage
+     }
+@@ -571,6 +625,73 @@
+         target: FrameTarget,
+         buffer_count: usize,
+     ) -> Damage {
++        let (normal, fine) = self.advance_for_scroll(scene, atlas, target, buffer_count);
++        fine.unwrap_or(normal)
++    }
++
++    /// Keeps the original grouping available for scroll detection. A large
++    /// rectangle can be cheaper to move than several small ones are to paint.
++    #[doc(hidden)]
++    pub fn advance_for_scroll(
++        &mut self,
++        scene: &Scene,
++        atlas: &AtlasChanges,
++        target: FrameTarget,
++        buffer_count: usize,
++    ) -> (Damage, Option<Damage>) {
++        let redraw = self.advance_frame(scene, atlas, target, buffer_count, MergeCost::Pixels);
++        if redraw.overflows > 0 || self.recent.iter().any(|frame| frame.fine.is_some()) {
++            let mut fine = Damage::default();
++            for frame in &self.recent {
++                for &region in frame.fine.as_ref().unwrap_or(&frame.normal).regions() {
++                    fine.add_with(region, |_| false);
++                }
++            }
++            // Separating overlaps can itself join two regions. Compare the
++            // area we will actually paint after combining the buffer history.
++            let area = |d: &Damage| d.separate_regions().iter().map(|r| r.area()).sum::<i64>();
++            if fine.regions() != redraw.regions() && area(&fine) < area(&redraw) {
++                return (redraw, Some(fine));
++            }
++        }
++        (redraw, None)
++    }
++
++    /// Trims the ends of glyph runs for a small repaint. Pass the same scene
++    /// as in the last call to `advance_for_scroll` so the measured bounds,
++    /// including transforms and masks, are still in paint order.
++    #[doc(hidden)]
++    pub fn batches_for_redraw<'a>(
++        &'a self,
++        scene: &'a Scene,
++        clip: DamageRegion,
++    ) -> impl Iterator<Item = PrimitiveBatch> + 'a {
++        let mut start = 0;
++        scene.batches().filter_map(move |mut batch| {
++            let offset = start;
++            start += batch_len(&batch);
++            if let PrimitiveBatch::MonochromeSprites { range, .. }
++            | PrimitiveBatch::SubpixelSprites { range, .. } = &mut batch
++                // Scenes with outside content have no stored measurements.
++                && let Some(run) = self.painted.get(offset..start)
++            {
++                let touches = |glyph: &Painted| !glyph.region.intersect(clip).is_empty();
++                let first = run.iter().position(touches)?;
++                let last = run.iter().rposition(touches)?;
++                *range = range.start + first..range.start + last + 1;
++            }
++            Some(batch)
++        })
++    }
++
++    fn advance_frame(
++        &mut self,
++        scene: &Scene,
++        atlas: &AtlasChanges,
++        target: FrameTarget,
++        buffer_count: usize,
++        cost: MergeCost,
++    ) -> Damage {
+         let whole = DamageRegion {
+             left: 0,
+             top: 0,
+@@ -596,16 +717,30 @@
+             self.recent.clear();
+             self.recent.resize(
+                 buffer_count,
+-                Damage {
+-                    bounds: whole,
+-                    ..Damage::default()
++                FrameChange {
++                    normal: Damage {
++                        bounds: whole,
++                        ..Damage::default()
++                    },
++                    fine: None,
+                 },
+             );
+         } else {
+-            let mut changed = Damage::default();
++            let mut changed = FrameChange::default();
+             match atlas {
+                 AtlasChanges::Tiles(_) => {
+-                    let mut add = |region: DamageRegion| changed.add(region.intersect(whole));
++                    // A changed panel usually comes before all the glyphs it contains.
++                    // Skip them only where both groupings would keep their first slot.
++                    let mut covered = DamageRegion::default();
++                    let mut add = |region: DamageRegion| {
++                        if covered.intersect(region) != region {
++                            changed.add(region.intersect(whole), cost);
++                            covered = changed.normal.regions()[0];
++                            if let Some(fine) = &changed.fine {
++                                covered = covered.intersect(fine.regions()[0]);
++                            }
++                        }
++                    };
+                     changed_primitives_with_scratch(
+                         &self.painted,
+                         &mut self.scratch,
+@@ -616,10 +751,16 @@
+                 }
+                 AtlasChanges::Everything => {
+                     measure_primitives(&self.painted, &mut self.scratch.next_painted, measure);
+-                    changed.add(whole);
++                    changed.add(whole, cost);
+                 }
+             }
+-            changed.join_dense();
++            changed.normal.join_dense();
++            if let Some(fine) = &mut changed.fine {
++                fine.join_dense();
++                if fine.regions() == changed.normal.regions() {
++                    changed.fine = None;
++                }
++            }
+             self.recent.push_back(changed);
+             while self.recent.len() > buffer_count {
+                 self.recent.pop_front();
+@@ -638,7 +779,7 @@
+         self.effect_images.keep(scene);
+         let mut redraw = Damage::default();
+         for frame in &self.recent {
+-            for &region in frame.regions() {
++            for &region in frame.normal.regions() {
+                 redraw.add(region);
+             }
+         }
+@@ -2135,6 +2276,52 @@
+                 |sprite| sprite.transformation.translation[1] += 0.5,
+             ]
+         };
++    }
++
++    #[test]
++    fn a_small_redraw_keeps_the_glyphs_that_reach_it() {
++        let mut scene = Scene::default();
++        scene.insert_primitive(quad(5., 70.));
++        for x in [0., 24., 48., 72.] {
++            scene.insert_primitive(monochrome_sprite(x, 0.));
++        }
++        for x in [0., 24., 48., 72.] {
++            scene.insert_primitive(subpixel_sprite(x, 20.));
++        }
++        let mut moved = monochrome_sprite(16., 40.);
++        moved.transformation =
++            TransformationMatrix::unit().translate(point(ScaledPixels(32.), ScaledPixels(0.)));
++        moved.tile.texture_id.index = 1;
++        moved.content_mask.bounds.size.width = ScaledPixels(50.);
++        scene.insert_primitive(moved);
++        scene.finish();
++        let mut damage = FrameDamage::default();
++        let selected = |damage: &FrameDamage, clip| {
++            let mut glyphs = Vec::new();
++            let mut quads = 0;
++            for batch in damage.batches_for_redraw(&scene, clip) {
++                match batch {
++                    PrimitiveBatch::MonochromeSprites { range, .. } => {
++                        glyphs.extend(range.map(|i| (false, i)));
++                    }
++                    PrimitiveBatch::SubpixelSprites { range, .. } => {
++                        glyphs.extend(range.map(|i| (true, i)));
++                    }
++                    PrimitiveBatch::Quads(range) => quads += range.len(),
++                    _ => unreachable!(),
++                }
++            }
++            assert_eq!(quads, 1);
++            glyphs.sort_unstable();
++            glyphs
++        };
++        let part = region(47, 0, 48, 52);
++        assert_eq!(selected(&damage, part).len(), 9);
++        damage.advance_for_scroll(&scene, &AtlasChanges::default(), TARGET, 1);
++        assert_eq!(selected(&damage, part), [(false, 2), (false, 4), (true, 2)]);
++        assert!(selected(&damage, region(46, 0, 47, 52)).is_empty());
++        damage.reset();
++        assert_eq!(selected(&damage, part).len(), 9);
+     }
+ 
+     #[test]
+@@ -2448,6 +2635,91 @@
+     }
+ 
+     #[test]
++    fn a_popup_and_a_line_of_text_leave_the_gap_between_them_alone() {
++        let target = FrameTarget {
++            width: 320,
++            height: 412,
++            ..TARGET
++        };
++        // The line exhausts the eight slots before the popup arrives.
++        let mut scene = Scene::default();
++        for i in 0..10 {
++            scene.insert_primitive(quad(1.0 + 32.0 * i as f32, 401.0));
++        }
++        let mut popup = quad(1.0, 1.0);
++        popup.bounds.size = crate::size(318.0.into(), 158.0.into());
++        popup.content_mask.bounds = popup.bounds;
++        scene.insert_primitive(popup);
++        scene.finish();
++        let empty = Scene::default();
++        let atlas = AtlasChanges::default();
++        let gap = region(0, 160, 320, 400);
++        for age in 1..=3 {
++            let mut software = FrameDamage::default();
++            let mut gpu = FrameDamage::default();
++            let mut pool = crate::EffectTexturePool::<crate::EffectTexture, u32>::default();
++            for _ in 0..age {
++                software.advance(&empty, &atlas, target, age);
++                gpu.advance_with_effects(&empty, &atlas, target, age, &mut pool);
++            }
++            for _ in 0..age {
++                let cpu = software.advance(&scene, &atlas, target, age);
++                let parts = cpu.separate_regions();
++                assert!(parts.contains(&region(0, 0, 320, 160)), "{parts:?}");
++                assert!(parts.iter().all(|part| part.intersect(gap).is_empty()));
++                assert!(parts.iter().any(|part| part.bottom == 412));
++
++                let draws = gpu.advance_with_effects(&scene, &atlas, target, age, &mut pool);
++                assert_eq!(draws.bounds, cpu.bounds);
++                assert_eq!(draws.regions().len(), 1);
++            }
++            assert!(
++                software
++                    .advance(&scene, &atlas, target, age)
++                    .bounds
++                    .is_empty()
++            );
++            assert!(
++                gpu.advance_with_effects(&scene, &atlas, target, age, &mut pool)
++                    .bounds
++                    .is_empty()
++            );
++        }
++    }
++
++    #[test]
++    fn merging_a_bar_with_a_row_can_leave_the_other_rows_alone() {
++        let target = FrameTarget {
++            width: 144,
++            height: 108,
++            ..TARGET
++        };
++        // Nine 12-by-12 changes including the antialiasing margin fill the
++        // slots. A bar touches the bottom row. Deferring that merge instead
++        // joins the first column, then the bar, then the entire grid.
++        let mut grid: Vec<_> = (0..9)
++            .map(|i| quad(1.0 + (i % 3) as f32 * 60.0, 1.0 + (i / 3) as f32 * 48.0))
++            .collect();
++        let mut bar = quad(1.0, 85.0);
++        bar.bounds.size.width = 142.0.into();
++        bar.content_mask.bounds = bar.bounds;
++        grid.push(bar);
++        for age in 1..=3 {
++            let mut history = FrameDamage::default();
++            for _ in 0..age {
++                advance(&mut history, &[], target, age);
++            }
++            for _ in 0..age {
++                let damage = redraw(&mut history, &grid, target, age);
++                let parts = damage.separate_regions();
++                assert!(parts.contains(&region(0, 84, 144, 108)), "{parts:?}");
++                assert!(parts.iter().map(|r| r.area()).sum::<i64>() <= 33 * 12 * 12);
++            }
++            assert!(advance(&mut history, &grid, target, age).is_empty());
++        }
++    }
++
++    #[test]
+     fn many_changes_in_one_place_leave_the_rest_of_the_frame() {
+         let target = FrameTarget {
+             width: 1000,
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/cpu_surface.rs b/crates/gpui_platform_linux/src/linux/wayland/cpu_surface.rs
+--- a/crates/gpui_platform_linux/src/linux/wayland/cpu_surface.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/cpu_surface.rs
+@@ -338,33 +338,33 @@
+             return Ok(false);
+         };
+ 
+-        if self.presented.is_none() {
+-            renderer.forget();
+-        }
+-        let pending = std::mem::take(&mut self.buffers[slot].pending);
+-        let canvas = Canvas::new(
+-            self.buffers[slot].memory.pixels(),
+-            size.width.into(),
+-            size.height.into(),
+-        );
++        // A busy buffer may still be read. Only the released slot is writable.
++        let (next, source) = match self.presented {
++            Some(last) if last < slot => {
++                let (before, after) = self.buffers.split_at_mut(slot);
++                (&mut after[0], Some(before[last].memory.read_pixels()))
++            }
++            Some(last) if last > slot => {
++                let (before, after) = self.buffers.split_at_mut(last);
++                (&mut before[slot], Some(after[0].memory.read_pixels()))
++            }
++            _ => (&mut self.buffers[slot], None),
++        };
++        let pending = std::mem::take(&mut next.pending);
++        let pixels = next.memory.pixels();
++        let width = size.width.into();
++        let canvas = Canvas::new(pixels, width, size.height.into());
++        let canvas = match source {
++            Some(last) => canvas.with_last_frame_from(last),
++            None if self.presented.is_some() => canvas.with_last_frame(),
++            None => {
++                renderer.forget();
++                canvas
++            }
++        };
+         let changed = renderer.draw(scene, canvas, 1);
+-        if let Some(latest) = self.presented
+-            && latest != slot
+-        {
+-            let (previous, next): (&Buffer, &mut Buffer) = if latest < slot {
+-                let (before, after) = self.buffers.split_at_mut(slot);
+-                (&before[latest], &mut after[0])
+-            } else {
+-                let (before, after) = self.buffers.split_at_mut(latest);
+-                (&after[0], &mut before[slot])
+-            };
+-            copy_unpainted_rows(
+-                previous.memory.read_pixels(),
+-                next.memory.pixels(),
+-                size.width.into(),
+-                &pending,
+-                &changed,
+-            );
++        if let Some(last) = source {
++            copy_unpainted_rows(last, pixels, width, &pending, &changed);
+         }
+         for region in changed.iter().copied() {
+             let bounds = Bounds::from(region);
+diff --git a/crates/gpui_renderer_cpu/build.rs b/crates/gpui_renderer_cpu/build.rs
+--- a/crates/gpui_renderer_cpu/build.rs
++++ b/crates/gpui_renderer_cpu/build.rs
+@@ -42,6 +42,12 @@
+                 atlas.contains("pub enum AtlasChanges") && atlas.contains("pub fn tile_filter(")
+             },
+     );
++    capability(
++        "gpui_scroll_damage",
++        scene.contains("mod damage;")
++            && source("scene/damage").contains("pub fn advance_for_scroll(")
++            && source("scene/damage").contains("pub fn batches_for_redraw"),
++    );
+     capability("gpui_corner_curve", scene.contains("pub enum CornerCurve"));
+     capability(
+         "gpui_custom_passes",
+diff --git a/crates/gpui_renderer_cpu/src/canvas.rs b/crates/gpui_renderer_cpu/src/canvas.rs
+--- a/crates/gpui_renderer_cpu/src/canvas.rs
++++ b/crates/gpui_renderer_cpu/src/canvas.rs
+@@ -1,5 +1,13 @@
+ use crate::DamageRegion;
+ use gpui::{DevicePixels, Size, size};
++
++#[cfg(gpui_frame_damage)]
++#[derive(Clone, Copy)]
++enum LastFrame<'a> {
++    Missing,
++    Here,
++    Elsewhere(&'a [u32]),
++}
+ 
+ /// The memory a frame is drawn into.
+ ///
+@@ -13,9 +21,9 @@
+     top: usize,
+     /// The columns and rows to draw.
+     limit: DamageRegion,
+-    /// Whether the pixels are those of the last frame.
++    /// Where to find the pixels of the last frame when something scrolls.
+     #[cfg(gpui_frame_damage)]
+-    pub(crate) shows_last_frame: bool,
++    last_frame: LastFrame<'a>,
+ }
+ 
+ /// All columns of `height` rows from `top` on.
+@@ -45,7 +53,7 @@
+             top: 0,
+             limit: limit(width, 0, height),
+             #[cfg(gpui_frame_damage)]
+-            shows_last_frame: false,
++            last_frame: LastFrame::Missing,
+         }
+     }
+ 
+@@ -55,15 +63,43 @@
+     pub fn with_last_frame(mut self) -> Self {
+         #[cfg(gpui_frame_damage)]
+         {
+-            self.shows_last_frame = true;
++            self.last_frame = LastFrame::Here;
+         }
+         self
++    }
++
++    /// Takes the last frame from another buffer of the same dimensions.
++    ///
++    /// Draw with age 1, then copy any stale pixels outside the returned regions
++    /// from the same buffer. Panics if the number of pixels differs.
++    #[cfg_attr(not(gpui_frame_damage), expect(unused_mut))]
++    pub fn with_last_frame_from(mut self, pixels: &'a [u32]) -> Self {
++        assert_eq!(pixels.len(), self.pixels.len(), "wrong frame size");
++        #[cfg(gpui_frame_damage)]
++        {
++            self.last_frame = LastFrame::Elsewhere(pixels);
++        }
++        self
++    }
++
++    #[cfg(gpui_frame_damage)]
++    pub(crate) fn has_last_frame(&self) -> bool {
++        !matches!(self.last_frame, LastFrame::Missing)
+     }
+ 
+     /// Moves pixels down by `by` rows, or up if that is negative, so that they fill `to`.
+     #[cfg(gpui_frame_damage)]
+     pub(crate) fn scroll(&mut self, to: DamageRegion, by: i32) {
+         let columns = to.left as usize..to.right as usize;
++        if let LastFrame::Elsewhere(source) = self.last_frame {
++            for row in to.top..to.bottom {
++                let src = (row - by) as usize * self.width + columns.start;
++                let dst = row as usize * self.width + columns.start;
++                self.pixels[dst..dst + columns.len()]
++                    .copy_from_slice(&source[src..src + columns.len()]);
++            }
++            return;
++        }
+         let mut copy = |row: i32| {
+             let from = (row - by) as usize * self.width;
+             let to = row as usize * self.width + columns.start;
+@@ -92,7 +128,7 @@
+                     top,
+                     limit: limit(width, top, height),
+                     #[cfg(gpui_frame_damage)]
+-                    shows_last_frame: false,
++                    last_frame: LastFrame::Missing,
+                 }
+             })
+     }
+diff --git a/crates/gpui_renderer_cpu/src/frame.rs b/crates/gpui_renderer_cpu/src/frame.rs
+--- a/crates/gpui_renderer_cpu/src/frame.rs
++++ b/crates/gpui_renderer_cpu/src/frame.rs
+@@ -330,8 +330,15 @@
+ 
+ impl<'a> Batches<'a> {
+     pub(crate) fn new(scene: &'a Scene) -> Self {
++        Self::from_batches(scene, scene.batches())
++    }
++
++    pub(crate) fn from_batches(
++        scene: &'a Scene,
++        selected: impl Iterator<Item = PrimitiveBatch>,
++    ) -> Self {
+         let mut batches = Self::default();
+-        for batch in scene.batches() {
++        for batch in selected {
+             match batch {
+                 PrimitiveBatch::Shadows(range) => {
+                     let shadows = &scene.shadows[range];
+diff --git a/crates/gpui_renderer_cpu/src/paint.rs b/crates/gpui_renderer_cpu/src/paint.rs
+--- a/crates/gpui_renderer_cpu/src/paint.rs
++++ b/crates/gpui_renderer_cpu/src/paint.rs
+@@ -310,8 +310,10 @@
+                 period,
+                 threshold,
+             } => {
++                // Cached rows slide along a diagonal. Add the pixel coordinates
++                // first so clipping the strip cannot change the rounding.
+                 let along =
+-                    (center_x - origin[0] + center_y - origin[1]) * std::f32::consts::FRAC_1_SQRT_2;
++                    (center_x + center_y - origin[0] - origin[1]) * std::f32::consts::FRAC_1_SQRT_2;
+                 let pattern = along % period;
+                 let distance = pattern.min(period - pattern) - threshold;
+                 [b, g, r, alpha * (0.5 - distance).clamp(0.0, 1.0)]
+@@ -376,6 +378,31 @@
+ mod tests {
+     use super::*;
+     use gpui::{black, linear_color_stop, linear_gradient, point, size, white};
++
++    #[test]
++    fn clipping_a_slash_pattern_preserves_the_last_row() {
++        let bounds = Bounds {
++            origin: point(0.33.into(), 0.33.into()),
++            size: size(8.0.into(), 256.0.into()),
++        };
++        let background = gpui::pattern_slash(white(), 2.0, 2.0);
++        let draw = |top| {
++            let area = DamageRegion {
++                left: 0,
++                top,
++                right: 8,
++                bottom: 256,
++            };
++            let mut strips = Strips::default();
++            let mut ramps = Ramps::default();
++            let mut paint =
++                BackgroundPaint::new(&background, &bounds, area, &mut strips, &mut ramps);
++            let mut pixels = [0; 8];
++            paint.fill(&mut pixels, 0, 255);
++            pixels
++        };
++        assert_eq!(draw(3), draw(255));
++    }
+ 
+     #[test]
+     fn rows_are_computed_once_for_the_last_backgrounds() {
+diff --git a/crates/gpui_renderer_cpu/src/path.rs b/crates/gpui_renderer_cpu/src/path.rs
+--- a/crates/gpui_renderer_cpu/src/path.rs
++++ b/crates/gpui_renderer_cpu/src/path.rs
+@@ -774,11 +774,18 @@
+             first += full;
+             continue;
+         }
+-        let coverage = blend::four_or_fewer(rest);
++        // Render every fully covered pixel with fill. A clipped row may start
++        // partway through this group, and cover rounds gradients differently.
++        let group = &rest[..rest.len().min(4)];
++        let partial = group
++            .iter()
++            .position(|&coverage| coverage >= 1.0)
++            .unwrap_or(group.len());
++        let coverage = blend::four_or_fewer(&group[..partial]);
+         if coverage != [0.0; 4] {
+             with_four(row, first, |pixels| paint.cover(pixels, x, y, &coverage));
+         }
+-        first += 4;
++        first += partial;
+     }
+ }
+ 
+@@ -1331,6 +1338,37 @@
+     }
+ 
+     #[test]
++    fn clipping_a_gradient_path_keeps_full_pixels_next_to_an_edge() {
++        use gpui::{linear_color_stop, linear_gradient, point, size};
++
++        let area = DamageRegion {
++            left: 0,
++            top: 0,
++            right: 48,
++            bottom: 48,
++        };
++        let bounds = Bounds::new(
++            point(ScaledPixels(0.0), ScaledPixels(0.0)),
++            size(ScaledPixels(48.0), ScaledPixels(48.0)),
++        );
++        let bg = linear_gradient(
++            40.0,
++            linear_color_stop(gpui::hsla(0.87, 0.5, 0.875, 0.3), 0.2),
++            linear_color_stop(gpui::hsla(0.53, 0.75, 0.5, 0.3), 1.0),
++        );
++        let mut strips = Strips::default();
++        let mut ramps = Ramps::default();
++        let mut paint = BackgroundPaint::new(&bg, &bounds, area, &mut strips, &mut ramps);
++        for y in 0..area.bottom {
++            let mut row = [0x5858_534a; 4];
++            let mut clipped = [0x5858_534a; 3];
++            blend_covered(&mut row, &[0.5, 1.0, 1.0, 1.0], &mut paint, 10, y);
++            blend_covered(&mut clipped, &[1.0; 3], &mut paint, 11, y);
++            assert_eq!(&row[1..], &clipped, "row {y}");
++        }
++    }
++
++    #[test]
+     fn varied_paint_clean_and_crossed_rows_match_reference() {
+         use gpui::{linear_color_stop, linear_gradient, point, size};
+ 
+diff --git a/crates/gpui_renderer_cpu/src/renderer.rs b/crates/gpui_renderer_cpu/src/renderer.rs
+--- a/crates/gpui_renderer_cpu/src/renderer.rs
++++ b/crates/gpui_renderer_cpu/src/renderer.rs
+@@ -30,6 +30,8 @@
+     shown: Option<PaintedFrame>,
+     #[cfg(gpui_frame_damage)]
+     pub(crate) search: scroll::Search,
++    #[cfg(gpui_frame_damage)]
++    split_search: scroll::Search,
+     is_bgr: bool,
+     /// Keeps the caller's painter and reusable helper threads for large frames.
+     workers: Workers,
+@@ -68,6 +70,7 @@
+             self.damage.reset();
+             self.shown = None;
+             self.search = Default::default();
++            self.split_search = Default::default();
+         }
+         #[cfg(not(gpui_frame_damage))]
+         {
+@@ -131,14 +134,54 @@
+                 clear_color: [0.0; 4],
+             };
+             let changes = self.atlas.take_changes();
+-            let damage = self.damage.advance(scene, &changes, target, age);
+-            let regions = damage.separate_regions();
++            #[cfg(gpui_scroll_damage)]
++            let (damage, fine) = self.damage.advance_for_scroll(scene, &changes, target, age);
++            #[cfg(not(gpui_scroll_damage))]
++            let (damage, fine) = (
++                self.damage.advance(scene, &changes, target, age),
++                None::<gpui::Damage>,
++            );
++            let mut regions = damage.separate_regions();
+             let plan = Plan::new(&regions);
+-            if canvas.shows_last_frame
+-                && plan.threads == 1
++            // Try one scroll. If splitting would prevent a search that used to
++            // work, look in the original rectangle. When only the split fits
++            // on one thread, look for movement in that smaller part instead.
++            // Keep the original workers if no movement is found. The same
++            // glyphs and images are left even when blank rows are skipped.
++            let mut remaining = fine.map(|d| d.separate_regions());
++            let mut split = false;
++            if plan.threads > 1
++                && let Some(parts) = remaining.take()
++            {
++                regions = parts;
++                split = Plan::new(&regions).threads == 1;
++            }
++            let mut scroll = if canvas.has_last_frame()
++                && (plan.threads == 1 || split)
+                 && let Some(last) = &self.shown
+-                && let Some(scroll) = self.search.find(last, scene, &changes, &regions)
+             {
++                // A failed search in a newly split panel must not make the
++                // next ordinary scroll wait, or the other way round.
++                let search = if split {
++                    &mut self.split_search
++                } else {
++                    &mut self.search
++                };
++                search.find(last, scene, &changes, &regions, split)
++            } else {
++                None
++            };
++            if let Some(smaller) = remaining
++                && scroll.as_ref().is_none_or(|s| {
++                    let others = regions.iter().filter(|r| **r != s.region);
++                    let painted = others.chain(&s.rest).map(|r| r.area()).sum::<i64>();
++                    smaller.iter().map(|r| r.area()).sum::<i64>() < painted
++                })
++            {
++                regions = smaller;
++                scroll = None;
++            }
++            if let Some(scroll) = scroll {
+                 #[cfg(test)]
+                 {
+                     self.scrolled_frames += 1;
+@@ -146,9 +189,37 @@
+                 canvas.scroll(scroll.to, scroll.by);
+                 let others = regions.iter().filter(|region| **region != scroll.region);
+                 let parts = others.copied().chain(scroll.rest).collect::<Vec<_>>();
+-                self.draw_parts(scene, canvas, &parts, scroll.region, Plan::new(&parts));
++                self.draw_parts(
++                    scene,
++                    canvas,
++                    &parts,
++                    scroll.region,
++                    Plan::new(&parts),
++                    None,
++                );
+             } else {
+-                self.draw_regions(scene, canvas, &regions, plan);
++                #[cfg(gpui_scroll_damage)]
++                let selected = match &regions[..] {
++                    [part] if plan.threads == 1 => Some(Batches::from_batches(
++                        scene,
++                        self.damage.batches_for_redraw(scene, *part),
++                    )),
++                    _ => None,
++                };
++                #[cfg(not(gpui_scroll_damage))]
++                let selected = None;
++                if let Some(batches) = selected {
++                    self.draw_parts(
++                        scene,
++                        canvas,
++                        &regions,
++                        DamageRegion::default(),
++                        plan,
++                        Some(batches),
++                    );
++                } else {
++                    self.draw_regions(scene, canvas, &regions, plan);
++                }
+             }
+             regions
+         };
+@@ -171,7 +242,7 @@
+         regions: &[DamageRegion],
+         plan: Plan,
+     ) {
+-        self.draw_parts(scene, canvas, regions, DamageRegion::default(), plan);
++        self.draw_parts(scene, canvas, regions, DamageRegion::default(), plan, None);
+     }
+ 
+     /// Draws `regions`, some of which are parts of `scrolled`.
+@@ -182,6 +253,7 @@
+         regions: &[DamageRegion],
+         scrolled: DamageRegion,
+         plan: Plan,
++        batches: Option<Batches<'_>>,
+     ) {
+         if regions.is_empty() {
+             return;
+@@ -194,7 +266,7 @@
+         let pixels = width.0 as usize * height.0 as usize;
+         self.atlas.with_tiles(pixels, |tiles| {
+             let frame = Frame {
+-                batches: Batches::new(scene),
++                batches: batches.unwrap_or_else(|| Batches::new(scene)),
+                 regions,
+                 scrolled,
+                 tiles,
+@@ -413,6 +485,35 @@
+         Ok(())
+     }
+ 
++    #[cfg(gpui_scroll_damage)]
++    #[test]
++    fn separating_damage_keeps_the_painters_for_the_large_panel() {
++        let frame = |top: f32| {
++            let line = (0..11).map(|i| {
++                let dot = square(1.0 + 30.0 * i as f32, 975.0 + top, 10.0);
++                quad(dot, gpui::red())
++            });
++            let panel = Bounds::new(
++                point(1.0.into(), (1.0 + top).into()),
++                size(318.0.into(), 388.0.into()),
++            );
++            scene(line.chain([quad(panel, gpui::blue())]))
++        };
++        let mut renderer = CpuRenderer::default();
++        let mut pixels = vec![0; 320 * 1020];
++        let canvas = Canvas::new(&mut pixels, 320, 1020);
++        renderer.draw(&frame(0.0), canvas, 1);
++        let painters = renderer.workers.len();
++        // Count only painters used by the second frame.
++        renderer.workers = Workers::default();
++
++        let canvas = Canvas::new(&mut pixels, 320, 1020);
++        let parts = renderer.draw(&frame(3.0), canvas, 1);
++        assert!(parts.len() > 1);
++        assert_eq!(Plan::new(&parts).threads, 1);
++        assert_eq!(renderer.workers.len(), painters);
++    }
++
+     #[test]
+     fn large_frames_have_a_painter_for_each_thread() {
+         let mut renderer = CpuRenderer::default();
+@@ -529,7 +630,7 @@
+                 ..everything
+             };
+             let canvas = Canvas::new(&mut parts, SIDE, SIDE);
+-            renderer.draw_parts(&stripes, canvas, &[part], everything, plan);
++            renderer.draw_parts(&stripes, canvas, &[part], everything, plan, None);
+         }
+         assert!(whole == parts);
+     }
+diff --git a/crates/gpui_renderer_cpu/src/scroll.rs b/crates/gpui_renderer_cpu/src/scroll.rs
+--- a/crates/gpui_renderer_cpu/src/scroll.rs
++++ b/crates/gpui_renderer_cpu/src/scroll.rs
+@@ -58,9 +58,13 @@
+         scene: &Scene,
+         changes: &AtlasChanges,
+         regions: &[DamageRegion],
++        split: bool,
+     ) -> Option<Scroll> {
+         let region = *regions.iter().max_by_key(|region| region.area())?;
+-        if region.area() < LARGE.max(SPARSE * scene.len() as i64)
++        // In a split frame enough changed pixels already justified waking
++        // the other painters. The parts alone can be cheaper to move.
++        if (!split && region.area() < LARGE)
++            || region.area() < SPARSE * scene.len() as i64
+             || matches!(changes, AtlasChanges::Everything)
+             || has_wallpaper(scene, region)
+         {
+diff --git a/crates/gpui_renderer_cpu/src/scroll/tests.rs b/crates/gpui_renderer_cpu/src/scroll/tests.rs
+--- a/crates/gpui_renderer_cpu/src/scroll/tests.rs
++++ b/crates/gpui_renderer_cpu/src/scroll/tests.rs
+@@ -900,6 +900,109 @@
+     Ok(())
+ }
+ 
++fn moving_panel(tiles: &Tiles, top: f32, text: f32, row: f32, height: usize) -> Scene {
++    let clip = mask(bounds(0.0, 0.0, 500.0, height as f32));
++    let mut scene = Scene::default();
++    // The dots fill the damage slots before the panel arrives.
++    for column in 0..11 {
++        let dot = bounds(1.0 + 48.0 * column as f32, row + top, 10.0, 10.0);
++        scene.insert_primitive(box_of(dot, clip, gpui::red()));
++    }
++    let panel = bounds(1.0, 1.0 + top, 498.0, 248.0);
++    scene.insert_primitive(box_of(panel, clip, gpui::white()));
++    for row in 0..11 {
++        for column in 0..28 {
++            let x = 5.0 + 17.0 * column as f32;
++            let y = 4.0 + 22.0 * row as f32 + text;
++            scene.insert_primitive(letter(tiles.letters[column % 20], x, y));
++        }
++    }
++    scene.finish();
++    scene
++}
++
++#[test]
++fn separated_rows_can_still_scroll_together() -> Result<()> {
++    let mut renderer = CpuRenderer::default();
++    let tiles = tiles(&renderer)?;
++    let mut pixels = vec![0; 500 * 604];
++    for top in [0.0, 3.0, 0.0] {
++        // The panel alone is below the scroll threshold.
++        let scene = moving_panel(&tiles, top, top, 562.0, 604);
++        let canvas = Canvas::new(&mut pixels, 500, 604).with_last_frame();
++        renderer.draw(&scene, canvas, 1);
++    }
++    assert_eq!(renderer.scrolled_frames, 2);
++    Ok(())
++}
++
++#[test]
++fn a_panel_can_scroll_from_another_buffer_in_both_directions() -> Result<()> {
++    let mut renderer = CpuRenderer::default();
++    let tiles = tiles(&renderer)?;
++    let mut last = vec![0; 500 * 604];
++    let mut next = last.clone();
++    let mut full = last.clone();
++    let whole = [DamageRegion {
++        left: 0,
++        top: 0,
++        right: 500,
++        bottom: 604,
++    }];
++    for top in [0.0, 3.0, 0.0] {
++        let scene = moving_panel(&tiles, top, top, 562.0, 604);
++        next.fill(0x1234_abcd);
++        let canvas = Canvas::new(&mut next, 500, 604).with_last_frame_from(&last);
++        let changed = renderer.draw(&scene, canvas, 1);
++        let canvas = Canvas::new(&mut full, 500, 604);
++        renderer.draw_regions(&scene, canvas, &whole, Plan::new(&whole));
++        // A reused buffer has stale pixels. Only the returned regions are ready.
++        for region in changed {
++            for row in region.top..region.bottom {
++                let start = (row * 500 + region.left) as usize;
++                let end = (row * 500 + region.right) as usize;
++                assert!(next[start..end] == full[start..end]);
++            }
++        }
++        last.copy_from_slice(&full);
++    }
++    assert_eq!(renderer.scrolled_frames, 2);
++    Ok(())
++}
++
++#[test]
++fn a_split_panel_scrolls_without_pausing_ordinary_scrolls() -> Result<()> {
++    let mut renderer = CpuRenderer::default();
++    let tiles = tiles(&renderer)?;
++    let mut pixels = vec![0; 500 * 792];
++    let mut full = vec![0; pixels.len()];
++    let whole = [DamageRegion {
++        left: 0,
++        top: 0,
++        right: 500,
++        bottom: 792,
++    }];
++    let plan = Plan::new(&whole);
++    // The row is now so far away that together they would use several threads.
++    // First everything moves. Twice afterwards only the boxes move.
++    for (top, text) in [(0.0, 0.0), (3.0, 3.0), (6.0, 3.0), (9.0, 3.0)] {
++        let scene = moving_panel(&tiles, top, text, 750.0, 792);
++        let canvas = Canvas::new(&mut pixels, 500, 792).with_last_frame();
++        renderer.draw(&scene, canvas, 1);
++        renderer.draw_regions(&scene, Canvas::new(&mut full, 500, 792), &whole, plan);
++        assert!(pixels == full);
++    }
++    // Older versions of GPUI keep both changes in one large region.
++    // Only a single painter can scroll that region without splitting it.
++    let can_scroll = plan.threads == 1 || cfg!(gpui_scroll_damage);
++    assert_eq!(renderer.scrolled_frames, usize::from(can_scroll));
++    if plan.threads > 1 {
++        assert_eq!(renderer.search.pause, 0);
++        assert_eq!(renderer.search.next_pause, 0);
++    }
++    Ok(())
++}
++
+ #[test]
+ fn frames_drawn_on_several_threads_move_no_pixels() -> Result<()> {
+     for (width, height) in [(500, 500), (900, 900)] {
+diff --git a/crates/gpui_renderer_cpu/src/shadow.rs b/crates/gpui_renderer_cpu/src/shadow.rs
+--- a/crates/gpui_renderer_cpu/src/shadow.rs
++++ b/crates/gpui_renderer_cpu/src/shadow.rs
+@@ -6,7 +6,7 @@
+ 
+ use crate::{
+     Canvas,
+-    blend::{self, Channels, Color, Layer, Layers, Wash, upper_half},
++    blend::{self, Channels, Color, Layer, Layers, upper_half},
+     cache::{Cache, Key},
+     corner::{Cover, StraightEdges},
+     paint::BackgroundPaint,
+@@ -174,7 +174,6 @@
+ 
+ /// The color of a shadow, ready to be blended.
+ struct Ink {
+-    color: Color,
+     channels: Channels,
+     /// The weight of the full strength.
+     weight: u16,
+@@ -183,7 +182,6 @@
+ impl Ink {
+     fn new(color: Color) -> Self {
+         Self {
+-            color,
+             channels: blend::channels(color),
+             weight: blend::weight(color[3]),
+         }
+@@ -589,30 +587,27 @@
+         } else {
+             right_strengths.first().copied()
+         };
+-        let mut fill = |columns: Range<i32>, wash: &Wash| {
++        // The clip may leave just one half of a row. Match the rounding
++        // used for the mask and the other half when both are visible.
++        let mut fill = |columns: Range<i32>, strength| {
+             if !columns.is_empty() {
+-                wash.blend(&mut canvas.pixels_from(columns.start, y)[..columns.len()]);
++                let layer = Layer::weighted(ink.channels, upper_half(strength, ink.weight));
++                let row = &mut canvas.pixels_from(columns.start, y)[..columns.len()];
++                blend::blend_uniform_layer(row, layer);
+             }
+         };
+         let [on_left, on_right] = alike;
+-        match (last, first) {
+-            (Some(last), Some(first)) if last != first => {
+-                for (columns, strength) in [(on_left, last), (on_right, first)] {
+-                    let layer = Layer::weighted(ink.channels, upper_half(strength, ink.weight));
+-                    fill(columns, &Wash::Translucent(layer));
+-                }
+-            }
+-            _ => {
+-                let strength = last.or(first).unwrap_or_default();
+-                let [b, g, r, alpha] = ink.color;
+-                let alpha = f32::from(strength) / f32::from(u16::MAX) * alpha;
+-                let wash = Wash::new([b, g, r, alpha]);
+-                if gap.is_empty() {
+-                    fill(on_left.start..on_right.end, &wash);
+-                } else {
+-                    fill(on_left, &wash);
+-                    fill(on_right, &wash);
+-                }
++        if let (Some(a), Some(b)) = (last, first)
++            && gap.is_empty()
++            && a == b
++        {
++            fill(on_left.start..on_right.end, a);
++        } else {
++            if let Some(strength) = last {
++                fill(on_left, strength);
++            }
++            if let Some(strength) = first {
++                fill(on_right, strength);
+             }
+         }
+     }
+@@ -1151,6 +1146,15 @@
+ 
+     #[test]
+     fn rows_look_like_a_mask_of_their_strengths() {
++        check_shadow_rows(|| vec![0xff80_4020; 100 * 100]);
++    }
++
++    #[test]
++    fn clipping_a_shadow_keeps_the_mask_rounding_at_each_opacity() {
++        check_shadow_rows(|| (0_u32..10_000).map(|i| (i % 256) * 0x0101_0101).collect());
++    }
++
++    fn check_shadow_rows(background: impl Fn() -> Vec<u32>) {
+         let color = [0.2, 0.4, 0.6, 0.8];
+         // All corners differ. Two of them bend further than up to the middle.
+         let place = |radius: f32, column, row, is_right, is_kept: bool| {
+@@ -1201,14 +1205,14 @@
+                 };
+                 let strengths = &mut vec![0_u16; (right - left) as usize];
+                 let [shown, computed] = [0, 1].map(|index| {
+-                    let mut pixels = vec![0xff80_4020_u32; 100 * 100];
++                    let mut pixels = background();
+                     let canvas = &mut Canvas::new(&mut pixels, 100, 100);
+                     let sides = &mut Default::default();
+                     blurred[index].fill(color, strengths, sides, canvas, area, hidden);
+                     pixels
+                 });
+                 assert!(computed == shown, "columns {left} to {right} differ");
+-                let mut masked = vec![0xff80_4020_u32; 100 * 100];
++                let mut masked = background();
+                 let canvas = &mut Canvas::new(&mut masked, 100, 100);
+                 for y in 0..100 {
+                     blurred[0].write_row(y, &area, strengths);
+@@ -1218,11 +1222,8 @@
+                     let (x, y) = (index as i32 % 100, index as i32 / 100);
+                     let is_hidden = (hidden.left..hidden.right).contains(&x)
+                         && (hidden.top..hidden.bottom).contains(&y);
+-                    let mut channels = shown.to_le_bytes().into_iter().zip(masked.to_le_bytes());
+-                    // Where many pixels have the same strength, the color can be rounded otherwise.
+-                    let is_close = channels.all(|(shown, masked)| shown.abs_diff(masked) <= 1);
+                     assert!(
+-                        is_hidden || is_close,
++                        is_hidden || shown == masked,
+                         "pixel {x}, {y} of columns {left} to {right} without {gap:?}"
+                     );
+                 }
+diff --git a/release_notes/fixed/cpu-clipped-colors.md b/release_notes/fixed/cpu-clipped-colors.md
+new file mode 100644
+--- /dev/null
++++ b/release_notes/fixed/cpu-clipped-colors.md
+@@ -0,0 +1,2 @@
++gpui_renderer_cpu: Keep shadows, gradient edges and diagonal stripes the
++same color when only part of the window is redrawn.
+diff --git a/release_notes/fixed/popup-damage-gap.md b/release_notes/fixed/popup-damage-gap.md
+new file mode 100644
+--- /dev/null
++++ b/release_notes/fixed/popup-damage-gap.md
+@@ -0,0 +1,2 @@
++gpui_renderer_cpu: Avoid redrawing the gap between a popup and a distant
++line of text when both change in the same frame.

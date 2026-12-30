@@ -1,0 +1,303 @@
+diff --git a/crates/gpui_renderer_cpu/src/renderer.rs b/crates/gpui_renderer_cpu/src/renderer.rs
+--- a/crates/gpui_renderer_cpu/src/renderer.rs
++++ b/crates/gpui_renderer_cpu/src/renderer.rs
+@@ -26,6 +26,10 @@
+ pub struct CpuRenderer {
+     atlas: Rc<CpuAtlas>,
+     damage: FrameDamage,
++    #[cfg(gpui_frame_damage)]
++    pair: Option<Box<FramePair>>,
++    #[cfg(gpui_frame_damage)]
++    measured: Measured,
+     #[cfg(gpui_frame_damage)]
+     shown: Option<PaintedFrame>,
+     #[cfg(gpui_frame_damage)]
+@@ -67,6 +71,7 @@
+     pub fn forget(&mut self) {
+         #[cfg(gpui_frame_damage)]
+         {
++            self.pair = None;
+             self.damage.reset();
+             self.shown = None;
+             self.search = Default::default();
+@@ -111,9 +116,10 @@
+     pub fn draw(
+         &mut self,
+         scene: &Scene,
+-        #[cfg_attr(not(gpui_frame_damage), expect(unused_mut))] mut canvas: Canvas<'_>,
++        canvas: Canvas<'_>,
+         age: usize,
+     ) -> SmallVec<[DamageRegion; MAX_DAMAGE_REGIONS]> {
++        #[cfg(not(gpui_frame_damage))]
+         let size = canvas.size();
+         #[cfg(not(gpui_frame_damage))]
+         let regions = self.damage.advance(
+@@ -126,6 +132,34 @@
+             },
+             age,
+         );
++        #[cfg(not(gpui_frame_damage))]
++        self.draw_regions(scene, canvas, &regions, Plan::new(&regions));
++        #[cfg(not(gpui_frame_damage))]
++        {
++            regions
++        }
++        #[cfg(gpui_frame_damage)]
++        {
++            let changes = self.atlas.take_changes();
++            if sample_enabled() && canvas.has_last_frame() && age == 1 {
++                self.compare_regions(scene, canvas, &changes)
++            } else {
++                self.pair = None;
++                self.draw_policy(scene, canvas, age, &changes, false)
++            }
++        }
++    }
++
++    #[cfg(gpui_frame_damage)]
++    fn draw_policy(
++        &mut self,
++        scene: &Scene,
++        mut canvas: Canvas<'_>,
++        age: usize,
++        changes: &gpui::AtlasChanges,
++        baseline: bool,
++    ) -> SmallVec<[DamageRegion; MAX_DAMAGE_REGIONS]> {
++        let size = canvas.size();
+         #[cfg(gpui_frame_damage)]
+         let regions = {
+             let target = FrameTarget {
+@@ -133,14 +167,15 @@
+                 height: size.height.0 as u32,
+                 clear_color: [0.0; 4],
+             };
+-            let changes = self.atlas.take_changes();
+-            #[cfg(gpui_scroll_damage)]
+-            let (damage, fine) = self.damage.advance_for_scroll(scene, &changes, target, age);
+-            #[cfg(not(gpui_scroll_damage))]
+-            let (damage, fine) = (
+-                self.damage.advance(scene, &changes, target, age),
+-                None::<gpui::Damage>,
+-            );
++            let (damage, fine) = if baseline {
++                (
++                    self.damage
++                        .previous_damage_3576(scene, changes, target, age),
++                    None,
++                )
++            } else {
++                self.damage.advance_for_scroll(scene, changes, target, age)
++            };
+             let mut regions = damage.separate_regions();
+             let plan = Plan::new(&regions);
+             // Try one scroll. If splitting would prevent a search that used to
+@@ -167,7 +202,7 @@
+                 } else {
+                     &mut self.search
+                 };
+-                search.find(last, scene, &changes, &regions, split)
++                search.find(last, scene, changes, &regions, split)
+             } else {
+                 None
+             };
+@@ -189,6 +224,10 @@
+                 canvas.scroll(scroll.to, scroll.by);
+                 let others = regions.iter().filter(|region| **region != scroll.region);
+                 let parts = others.copied().chain(scroll.rest).collect::<Vec<_>>();
++                self.measured = Measured {
++                    painted: parts.iter().map(|r| r.area()).sum(),
++                    copied: scroll.to.area(),
++                };
+                 self.draw_parts(
+                     scene,
+                     canvas,
+@@ -198,9 +237,13 @@
+                     None,
+                 );
+             } else {
++                self.measured = Measured {
++                    painted: regions.iter().map(|r| r.area()).sum(),
++                    copied: 0,
++                };
+                 #[cfg(gpui_scroll_damage)]
+                 let selected = match &regions[..] {
+-                    [part] if plan.threads == 1 => Some(Batches::from_batches(
++                    [part] if !baseline && plan.threads == 1 => Some(Batches::from_batches(
+                         scene,
+                         self.damage.batches_for_redraw(scene, *part),
+                     )),
+@@ -223,8 +266,6 @@
+             }
+             regions
+         };
+-        #[cfg(not(gpui_frame_damage))]
+-        self.draw_regions(scene, canvas, &regions, Plan::new(&regions));
+         #[cfg(gpui_frame_damage)]
+         {
+             let mut shown = self.shown.take().unwrap_or_default();
+@@ -1739,3 +1780,144 @@
+         assert_eq!(recovered, pixels);
+     }
+ }
++
++// For one offline sample only. The reference is the previous merge rule
++// with the same rounding fixes. No text, key codes or images are recorded.
++#[cfg(gpui_frame_damage)]
++#[derive(Default)]
++struct FramePair {
++    original: CpuRenderer,
++    whole: CpuRenderer,
++    first: Vec<u32>,
++    second: Vec<u32>,
++    expected: Vec<u32>,
++    number: usize,
++}
++
++#[cfg(gpui_frame_damage)]
++#[derive(Default, Clone, Copy)]
++struct Measured {
++    painted: i64,
++    copied: i64,
++}
++
++#[cfg(gpui_frame_damage)]
++fn sample_enabled() -> bool {
++    use std::ffi::OsStr;
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        let arg = std::env::args_os().collect::<Vec<_>>();
++        let exe = std::path::Path::new(&arg[0]).file_stem();
++        if cfg!(windows) {
++            return exe == Some(OsStr::new("gpui_sample_3576"))
++                && arg.len() == 2
++                && arg[1] == "--gpui-local-fixture";
++        }
++        if !cfg!(target_os = "linux")
++            || exe != Some(OsStr::new("Telegram"))
++            || std::env::var("TG_SAMPLE_DAMAGE_3576").as_deref() != Ok("1")
++            || std::env::var("GPUI_RENDERER").as_deref() != Ok("cpu")
++            || std::env::var_os("WAYLAND_DISPLAY").is_some()
++            || std::env::var("CI").as_deref() != Ok("true")
++        {
++            return false;
++        }
++        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
++            return false;
++        };
++        home.is_absolute()
++            && home.starts_with("/tmp")
++            && arg.len() >= 6
++            && arg[1] == "--root"
++            && arg[2] == home.join("profile").as_os_str()
++            && arg[3] == "--sample"
++            && arg[4] == home.join("empty").as_os_str()
++            && !arg[5..]
++                .iter()
++                .any(|s| s == "--root" || s == "--sample" || s == "--production")
++    })
++}
++
++#[cfg(gpui_frame_damage)]
++impl CpuRenderer {
++    fn compare_regions(
++        &mut self,
++        scene: &Scene,
++        mut canvas: Canvas<'_>,
++        changes: &gpui::AtlasChanges,
++    ) -> SmallVec<[DamageRegion; MAX_DAMAGE_REGIONS]> {
++        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++        static ID: AtomicUsize = AtomicUsize::new(0);
++        let size = canvas.size();
++        let (width, height) = (size.width.0 as usize, size.height.0 as usize);
++        assert!((1..=2048).contains(&width) && (1..=2600).contains(&height));
++        let mut pair = self.pair.take().unwrap_or_default();
++        for renderer in [&mut pair.original, &mut pair.whole] {
++            renderer.atlas = self.atlas.clone();
++            renderer.is_bgr = self.is_bgr;
++            renderer.background = self.background;
++        }
++        let index = ID.fetch_add(1, Relaxed);
++        for pixels in [&mut pair.first, &mut pair.second] {
++            pixels.resize(width * height, 0);
++            pixels.copy_from_slice(canvas.pixels_from(0, 0));
++        }
++        let measure = |renderer: &mut Self, pixels: &mut [u32], baseline| {
++            let buffer = Canvas::new(pixels, width, height).with_last_frame();
++            let start = std::time::Instant::now();
++            let regions = renderer.draw_policy(scene, buffer, 1, changes, baseline);
++            let elapsed = start.elapsed().as_nanos();
++            let dirty = regions.iter().map(|r| r.area()).sum::<i64>();
++            (regions, dirty, renderer.measured, elapsed)
++        };
++        let invert = index.count_ones() % 2 != 0;
++        let (before, after) = if invert {
++            let after = measure(self, &mut pair.first, false);
++            let before = measure(&mut pair.original, &mut pair.second, true);
++            (before, after)
++        } else {
++            let before = measure(&mut pair.original, &mut pair.first, true);
++            let after = measure(self, &mut pair.second, false);
++            (before, after)
++        };
++        pair.whole.forget();
++        pair.expected.resize(width * height, 0);
++        pair.expected.fill(0x1234_abcd);
++        let expected = Canvas::new(&mut pair.expected, width, height);
++        let whole = pair.whole.draw_policy(scene, expected, 1, changes, false);
++        let area = (width * height) as i64;
++        assert_eq!(whole.iter().map(|r| r.area()).sum::<i64>(), area);
++        let (a, b) = if invert {
++            (&pair.second, &pair.first)
++        } else {
++            (&pair.first, &pair.second)
++        };
++        let same_a = a == &pair.expected;
++        let same_b = b == &pair.expected;
++        eprintln!(
++            "GPUI_PAIR_3576 {index} {} {width} {height} {} {} {} {} {} {} {} {} {} {} {} {} {}",
++            pair.number,
++            u8::from(invert),
++            before.0.len(),
++            after.0.len(),
++            before.1,
++            after.1,
++            before.2.painted,
++            after.2.painted,
++            before.2.copied,
++            after.2.copied,
++            before.3,
++            after.3,
++            u8::from(same_a),
++            u8::from(same_b)
++        );
++        assert!(
++            same_a && same_b,
++            "partial render differs from a full render"
++        );
++        canvas.pixels_from(0, 0).copy_from_slice(b);
++        pair.number += 1;
++        self.pair = Some(pair);
++        after.0
++    }
++}
+diff --git a/crates/gpui/src/scene/damage.rs b/crates/gpui/src/scene/damage.rs
+--- a/crates/gpui/src/scene/damage.rs
++++ b/crates/gpui/src/scene/damage.rs
+@@ -655,6 +655,17 @@
+             }
+         }
+         (redraw, None)
++    }
++
++    #[doc(hidden)]
++    pub fn previous_damage_3576(
++        &mut self,
++        scene: &Scene,
++        atlas: &AtlasChanges,
++        target: FrameTarget,
++        buffer_count: usize,
++    ) -> Damage {
++        self.advance_frame(scene, atlas, target, buffer_count, MergeCost::DrawCalls)
+     }
+ 
+     /// Trims the ends of glyph runs for a small repaint. Pass the same scene

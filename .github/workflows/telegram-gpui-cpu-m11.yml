@@ -1,0 +1,202 @@
+name: Measure needless redraws in the Linux Telegram sample
+
+'on':
+  push:
+    branches: ['verify/cpu-damage-stress-97cd-m11-30']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-damage-stress-97cd-m11-30
+  cancel-in-progress: false
+
+jobs:
+  application:
+    if: >-
+      github.repository == 'Kapuletti27/gpui' &&
+      github.actor == 'Kapuletti27' && github.triggering_actor == 'Kapuletti27' &&
+      github.event.repository.fork == true && github.event.repository.private == false &&
+      github.ref == 'refs/heads/verify/cpu-damage-stress-97cd-m11-30' &&
+      github.run_attempt == 1 && github.event.created == true &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.after == github.sha && github.event.deleted == false && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+      PARENT: 2ee9e0e5b1cdc8d6cdc82747331d87021b72e90b
+      PROBE_BASE: 9de9e93bfd6dc59bdaf9c460238813d34309421c
+      BASE: 1be4d1119016d35a259ba3063980c4d4f13bc825
+      CLIENT: 97cdc4700e357624804dac77bb436b4f2ff71bf2
+      IOS: d62a89b342c4ab882b6f6fd3515d24b5a45b38d3
+      PLUTIL: 8ddfb630bbb581f71fba5960a821dbbd9215a70e
+      CORE: c6f931bb883ef322298628c2870fe50f75e1fe10
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_NO_REPLACE_OBJECTS: '1'
+      CARGO_NET_RETRY: '4'
+      CARGO_INCREMENTAL: '0'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Read the reviewed diagnostic commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: driver
+          persist-credentials: false
+          fetch-depth: 3
+          sparse-checkout: |
+            .github/workflows
+            .probe/telegram
+
+      - name: Verify the isolated branch, its six files and their checksums
+        working-directory: driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 && "$RUNNER_OS" == Linux ]]
+          [[ "$GITHUB_ACTOR" == Kapuletti27 && "$GITHUB_TRIGGERING_ACTOR" == Kapuletti27 ]]
+          [[ "$GITHUB_REF" == refs/heads/verify/cpu-damage-stress-97cd-m11-30 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $PARENT" ]]
+          [[ "$(git rev-list --parents -n 1 HEAD^)" == "$PARENT $PROBE_BASE" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          files=(.github/workflows/telegram-gpui-cpu-m11.yml .probe/telegram/cpu/Dockerfile .probe/telegram/cpu/capture.py .probe/telegram/cpu/changes.diff .probe/telegram/cpu/observer.diff .probe/telegram/frame_trial.py)
+          diff -u <(printf 'A\t%s\n' "${files[@]}") <(git diff --no-renames --name-status "$PARENT" HEAD)
+          for name in "${files[@]}"; do
+            [[ -f "$name" && ! -L "$name" && "$(git ls-tree HEAD -- "$name" | cut -f1 -d' ')" == 100644 ]]
+          done
+          sha256sum --check --strict <<'SUMS'
+          61c6e344e54d753decff2c4fd6df04d068259d6e5150b95edc92a34545b29a9f  .probe/telegram/debug-bundle/pack.py
+          7ca2c0a89e37e0642e4dec8fed3d6220870ead9124ed9de185221301b28b2724  .probe/telegram/cpu/Dockerfile
+          42203db3a3ef83225452c4fbfa78867d680ba369b2602ab1750cb7fd23f11497  .probe/telegram/cpu/capture.py
+          b3fafd1e0c241dba169addef0f83537a749c4793c9dff0468fb9891af456f455  .probe/telegram/cpu/changes.diff
+          c9b13e706ee46edb706294f5d719948a3e64faaebe7d2d6f5fb58d6a31f23c2f  .probe/telegram/cpu/observer.diff
+          76f88666d5f506e2c3d56c2b09ce035102838d295f8479c134618e4857c0e541  .probe/telegram/frame_trial.py
+          SUMS
+          python3 -I -B -c 'import runpy; runpy.run_path(".probe/telegram/frame_trial.py")["source_checks"]()'
+          swift --version
+          cargo --version
+          docker --version
+          df -h .
+
+      - name: Read the public client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.CLIENT }}
+          path: client
+          persist-credentials: false
+
+      - name: Read the GPUI revision used in the client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/gpui
+          ref: ${{ env.CORE }}
+          path: core
+          persist-credentials: false
+
+      - name: Read open-source plutil
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: swiftlang/swift-corelibs-foundation
+          ref: ${{ env.PLUTIL }}
+          path: foundation
+          sparse-checkout: Sources/plutil
+          persist-credentials: false
+
+      - name: Check public versions and property-list conversion
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git -C client rev-parse HEAD)" == "$CLIENT" && -z "$(git -C client status --porcelain)" ]]
+          [[ "$(git -C foundation rev-parse HEAD)" == "$PLUTIL" ]]
+          [[ "$(git -C client hash-object .gitmodules)" == 11a6c352ec4c6871e303256978ac070726decedb ]]
+          [[ "$(git -C client hash-object packages/TelegramHost/build.py)" == 51a3ae090f61778abc3f2ffc230385e601207017 ]]
+          [[ "$(git -C client hash-object tools/engine/stage.py)" == 94cde7561e48261967534034e916fdbaae23a697 ]]
+          work="$RUNNER_TEMP/frames-plutil"
+          mkdir "$work"
+          python3 -I -B -c 'import plistlib,sys; open(sys.argv[1],"xb").write(plistlib.dumps({"sample":3576}))' "$work/in.plist"
+          if ! command -v plutil >/dev/null || ! plutil -convert binary1 -o "$work/system.plist" "$work/in.plist"; then
+            swiftc -module-name plutil foundation/Sources/plutil/*.swift -o "$work/plutil"
+            export PATH="$work:$PATH"
+            echo "$work" >> "$GITHUB_PATH"
+          fi
+          plutil -convert binary1 -o "$work/out.plist" "$work/in.plist"
+          python3 -I -B -c 'import plistlib,sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if b.startswith(b"bplist00") and plistlib.loads(b)=={"sample":3576} else 1)' "$work/out.plist"
+
+      - name: Install Ubuntu build tools and packaging dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -qq -y --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config gcc \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev \
+            libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev \
+            patch ffmpeg procps libseccomp2 binutils g++ libc-bin libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            openbox xvfb imagemagick xauth x11-utils xdotool dbus-x11 dbus-daemon fonts-noto-core fonts-dejavu-core libgl1-mesa-dri mesa-vulkan-drivers
+          pkg-config --exists --print-errors 'webkit2gtk-4.1 >= 2.40'
+          for exe in patch docker strip readelf objcopy pkg-config xvfb-run Xvfb dbus-run-session xauth import stdbuf xprop xwininfo xdotool openbox; do command -v "$exe"; done
+          test -x /lib64/ld-linux-x86-64.so.2
+
+      - name: Check out the pinned public dependencies
+        working-directory: client
+        shell: bash
+        env:
+          GIT_ALLOW_PROTOCOL: https
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: 'url.https://github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: 'git@github.com:'
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 --jobs 4 -- packages/Loom tools/agent-harness third-party/widget-sandbox third-party/twidget \
+            submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr
+          [[ "$(git rev-parse HEAD:packages/Loom)" == 1be4d1119016d35a259ba3063980c4d4f13bc825 ]]
+          [[ "$(git -C packages/Loom rev-parse HEAD)" == "$(git rev-parse HEAD:packages/Loom)" ]]
+          ios=submodules/telegram-ios
+          git clone --quiet --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git "$ios"
+          git -C "$ios" checkout --quiet --detach "$IOS"
+          [[ "$(git -C "$ios" hash-object .gitmodules)" == c9bdf0515d3aed74485626e5909d34a6356066ff ]]
+          git -C "$ios" submodule update --init --jobs 2 -- third-party/mtproto-engine third-party/td/td
+          git -C "$ios" rev-parse --verify '52a7bbfe55^'
+          for file in packages/Loom/Devkit/{gpui,webkit}/Cargo.toml third-party/{widget-sandbox,twidget}/Package.swift \
+            submodules/{tlottie,tinyasr}/Cargo.toml submodules/libprisma/libprisma/grammars.dat \
+            submodules/tg_owt/CMakeLists.txt "$ios"/third-party/td/td/CMakeLists.txt \
+            "$ios"/third-party/mtproto-engine/{Cargo.toml,rust-toolchain.toml}; do
+            test -s "$file"
+          done
+          test -d submodules/tgcalls/tgcalls
+          test -s rust/window/Cargo.toml
+          df -h .
+
+      - name: Validate the isolated display and build the sample app once
+        id: build
+        shell: bash
+        env:
+          GIT_ALLOW_PROTOCOL: https
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: 'url.https://github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: 'git@github.com:'
+        run: |
+          set -euo pipefail
+          python3 -I -B -X utf8 -u driver/.probe/telegram/frame_trial.py build
+
+      - name: Compare X11 and Wayland sample windows and paired software draws
+        shell: bash
+        run: python3 -I -B -X utf8 -u driver/.probe/telegram/frame_trial.py observe
+
+      - name: Keep validated numerical measurements only
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cpu-redraw-observations
+          if-no-files-found: warn
+          retention-days: 5
+          path: |
+            ${{ runner.temp }}/cpu-3576/evidence/before.json
+            ${{ runner.temp }}/cpu-3576/evidence/stock-live.json
+            ${{ runner.temp }}/cpu-3576/evidence/wl-stock.json
+            ${{ runner.temp }}/cpu-3576/evidence/trial-live.json
+            ${{ runner.temp }}/cpu-3576/evidence/wl-trial.json
+            ${{ runner.temp }}/cpu-3576/evidence/after.json
+            ${{ runner.temp }}/cpu-3576/evidence/pairs.json
+            ${{ runner.temp }}/cpu-3576/evidence/summary.json
