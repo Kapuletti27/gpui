@@ -473,7 +473,10 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
 
             // Dither to reduce banding in gradients (especially dark/alpha).
             let dither = dither_offset(position);
-            color = vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
+            color = vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a);
+            if (color.a > 0.0 && color.a < 1.0) {
+                color.a += dither * 1.5 / 255.0;
+            }
         }
         case 2u: {
             // pattern slash
