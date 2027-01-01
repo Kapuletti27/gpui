@@ -2758,6 +2758,7 @@ impl D3D11Renderer {
             .unwrap_or("Unknown Driver".to_string());
         Ok(GpuSpecs {
             is_software_emulated: devices.is_software,
+            has_half_floats: false,
             device_name,
             driver_name,
             driver_info: driver_version,

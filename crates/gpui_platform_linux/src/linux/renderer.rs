@@ -408,6 +408,7 @@ impl<S: CpuSurface> Renderer<S> {
             Self::Wgpu(renderer) => renderer.gpu_specs(),
             Self::Cpu(_) => Some(GpuSpecs {
                 is_software_emulated: true,
+                has_half_floats: false,
                 device_name: "CPU".into(),
                 driver_name: "gpui_renderer_cpu".into(),
                 driver_info: env!("CARGO_PKG_VERSION").into(),

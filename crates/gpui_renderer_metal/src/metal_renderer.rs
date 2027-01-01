@@ -628,6 +628,7 @@ impl MetalRenderer {
     pub fn gpu_specs(&self) -> gpui::GpuSpecs {
         gpui::GpuSpecs {
             is_software_emulated: false,
+            has_half_floats: true,
             device_name: self.device.name().to_string(),
             driver_name: "Metal".into(),
             driver_info: NSProcessInfo::processInfo()

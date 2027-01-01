@@ -654,6 +654,9 @@ where
 pub struct GpuSpecs {
     /// Whether the GPU is really a fake (like `llvmpipe`) running on the CPU.
     pub is_software_emulated: bool,
+    /// Whether shaders run with 16-bit floats, so that an effect is drawn with its `half_source`.
+    #[serde(default)]
+    pub has_half_floats: bool,
     /// The name of the device used by the renderer.
     pub device_name: String,
     /// The driver or graphics backend name.

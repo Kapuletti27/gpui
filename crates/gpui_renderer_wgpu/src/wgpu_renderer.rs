@@ -2284,6 +2284,7 @@ impl SurfaceRenderer {
         let adapter_info = &self.core()?.adapter_info;
         Some(GpuSpecs {
             is_software_emulated: adapter_info.device_type == wgpu::DeviceType::Cpu,
+            has_half_floats: self.core()?.resources.device.features().contains(wgpu::Features::SHADER_F16),
             device_name: adapter_info.name.clone(),
             driver_name: adapter_info.driver.clone(),
             driver_info: adapter_info.driver_info.clone(),
