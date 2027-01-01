@@ -670,8 +670,6 @@ mod tests {
         }
     }
 
-    /// Without the opaque pass, dithering leaves an opaque gradient at least 99.4% opaque,
-    /// so what's behind it can change a color by up to two steps.
     #[test]
     fn opaque_pass_draws_gradients_like_the_quad_pass() -> Result<()> {
         use gpui::{ColorSpace, WindowBackgroundAppearance, linear_color_stop, linear_gradient};

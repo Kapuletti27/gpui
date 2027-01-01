@@ -10400,7 +10400,7 @@ fn fs_main() -> @location(0) vec4<f32> {
                             assert_eq!(opaque.pixels()[0], [0; 4], "{case}");
                             let actual =
                                 renderer.render_with_clear(&scene, viewport, clear_color)?;
-                            assert_images_within(&actual, &expected, 2, &case);
+                            assert_images_within(&actual, &expected, 0, &case);
                             if is_opaque {
                                 // Uncovered opaque gradient interior pixels (`x=18, y=20` is inside
                                 // the `[16..80, 4..62]` inset interior and outside `above`) must
@@ -10417,7 +10417,7 @@ fn fs_main() -> @location(0) vec4<f32> {
                                     viewport,
                                     clear_color,
                                 )?;
-                                assert_images_within(&rectangle, &expected, 2, &case);
+                                assert_images_within(&rectangle, &expected, 0, &case);
                             }
                         }
                     }

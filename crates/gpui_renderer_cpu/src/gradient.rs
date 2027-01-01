@@ -206,9 +206,6 @@ impl<'a> Gradient<'a> {
     }
 
     /// Hides the steps between similar colors in a pattern of 4 × 4 pixels.
-    ///
-    /// At soft edges, the shaders also dither the alpha of an opaque gradient, which lets up to
-    /// 0.6% of what is under it shine through. It stays opaque here.
     fn dithered(&self, [b, g, r, alpha]: Color, x: i32, y: i32) -> Color {
         let dither = DITHER[y as usize % 4][x as usize % 4];
         let alpha = if self.is_opaque {

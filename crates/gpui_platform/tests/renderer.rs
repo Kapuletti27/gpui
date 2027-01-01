@@ -223,6 +223,38 @@ fn gradient_angle_is_independent_of_aspect_ratio() -> Result<()> {
 }
 
 #[test]
+fn opaque_gradient_hides_what_is_behind_it() -> Result<()> {
+    let mut card = solid_quad(0., 0., 32., 32., gpui::black());
+    card.corner_radii = Corners::all(ScaledPixels(4.));
+    card.background = linear_gradient(
+        180.,
+        linear_color_stop(gpui::black(), 0.),
+        linear_color_stop(gpui::blue(), 1.),
+    );
+    let mut renderer = headless_renderer()?;
+    let mut render_over = |behind| {
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 32., 32., behind));
+        scene.insert_primitive(card);
+        scene.finish();
+        renderer.render_scene_to_image(&scene, device_size(32, 32))
+    };
+    let over_black = render_over(gpui::black())?;
+    let over_white = render_over(gpui::white())?;
+    // The rounded corners do show it.
+    for y in 4..28 {
+        for x in 0..32 {
+            assert_eq!(
+                rgba_pixel(&over_white, x, y),
+                rgba_pixel(&over_black, x, y),
+                "pixel at {x}, {y}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn gradient_interpolates_between_stop_positions() -> Result<()> {
     let mut renderer = headless_renderer()?;
     let background = linear_gradient(
